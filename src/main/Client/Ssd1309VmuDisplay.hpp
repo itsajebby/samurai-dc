@@ -35,7 +35,7 @@ public:
     Ssd1309VmuDisplay(uint32_t i2cIdx, uint32_t sdaPin, uint8_t addr, bool rotate180);
 
     virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
-                      const Mic& mic) final;
+                      const Mic& mic, uint8_t portMode) final;
     virtual void task() final;
 
 private:

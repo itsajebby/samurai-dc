@@ -72,6 +72,9 @@
 #include "Ssd1309VmuDisplay.hpp"
 #include "AdcMicSource.hpp"
 #include "DreamcastMicrophone.hpp"
+#include "DreamcastKeyboard.hpp"
+#include "DreamcastMouse.hpp"
+#include "InputHosts.hpp"
 
 #include <memory>
 #include <algorithm>
@@ -105,6 +108,32 @@ static std::shared_ptr<VmuStore> gStore;
 static SlotMenu* gMenu = nullptr;
 static client::DreamcastMicrophone* gMic = nullptr;
 static volatile bool gMicAttached = false;
+
+//! What the controller port presents itself as (the most recently plugged USB device)
+enum class PortMode : uint8_t
+{
+    NONE = 0,       //!< Swapping: nothing answers, so the console sees the port empty
+    CONTROLLER,
+    KEYBOARD,
+    MOUSE
+};
+static volatile PortMode gPortMode = PortMode::CONTROLLER;
+
+//! Passes USB keyboard state to the Dreamcast keyboard function. The HID modifier byte
+//! maps straight across (the Dreamcast's bit 7 is its S2 key, where HID has right GUI).
+class KeyboardBridge : public KeyboardHost
+{
+public:
+    explicit KeyboardBridge(client::DreamcastKeyboard& kb) : mKb(kb) {}
+    virtual void setKeys(uint8_t modifiers, const uint8_t keys[6]) final
+    {
+        uint8_t k[6];
+        memcpy(k, keys, sizeof(k));
+        mKb.setKeys(modifiers, k);
+    }
+private:
+    client::DreamcastKeyboard& mKb;
+};
 
 void screenCb(const uint32_t* screen, uint32_t len)
 {
@@ -164,12 +193,13 @@ void core1()
                                  heapLowest};
         VmuDisplay::Mic mic = {gMicAttached, gMicAttached && gMic->isSampling(),
                                gMicAttached ? gMic->peak() : static_cast<uint16_t>(0)};
-        const bool attached = gStore->wantAttached();
+        const bool attached = gStore->wantAttached() && gPortMode == PortMode::CONTROLLER;
         const uint32_t sig = (static_cast<uint32_t>(st.source) << 0) | (st.slot << 4)
                              | (st.busy << 8) | (st.driveError << 9) | (attached << 10)
                              | (menu.open << 11) | (menu.slot << 12) | (menu.mic << 16)
                              | (mic.enabled << 17) | (mic.sampling << 18)
-                             | (static_cast<uint32_t>(mic.peak >> 11) << 19);
+                             | (static_cast<uint32_t>(mic.peak >> 11) << 19)
+                             | (static_cast<uint32_t>(gPortMode) << 24);
         // Redraw on any change, at most 30 times a second
         if ((gVmuFrameNew || sig != lastSig) && now - lastDraw > 33000)
         {
@@ -181,7 +211,7 @@ void core1()
             }
             gVmuFrameNew = false;
             critical_section_exit(&gVmuFrameLock);
-            display.draw(frame, st, menu, mic);
+            display.draw(frame, st, menu, mic, static_cast<uint8_t>(gPortMode));
             lastDraw = now;
             lastSig = sig;
         }
@@ -282,7 +312,33 @@ void core0()
             30.0);
     mic->addFunction(dreamcastMic);
 
+    // The port can also be a keyboard or a mouse (they plug into a controller port
+    // directly, with no expansion slots). Keyboard definition 02050080 is a real US
+    // 104-key Dreamcast keyboard, as dumped by DreamPicoPort's author.
+    // Static: these hold several hundred bytes each, too much for core 0's stack
+    static client::DreamcastMainPeripheral keyboardPeripheral(
+        bus, 0x20, 0xFF, 0x00, "Keyboard", "Version 1.000", 43.0, 50.1);
+    std::shared_ptr<client::DreamcastKeyboard> dreamcastKeyboard =
+        std::make_shared<client::DreamcastKeyboard>(
+            client::DreamcastKeyboard::Language::America,
+            client::DreamcastKeyboard::Type::Key104,
+            false, false, false, false, false, false, true);
+    keyboardPeripheral.addFunction(dreamcastKeyboard);
+    static KeyboardBridge keyboardBridge(*dreamcastKeyboard);
+    set_keyboard_host(&keyboardBridge);
+
+    static client::DreamcastMainPeripheral mousePeripheral(
+        bus, 0x20, 0xFF, 0x00, "Mouse", "Version 1.000", 40.0, 50.0);
+    std::shared_ptr<client::DreamcastMouse> dreamcastMouse =
+        std::make_shared<client::DreamcastMouse>();
+    mousePeripheral.addFunction(dreamcastMouse);
+    set_mouse_host(dreamcastMouse.get());
+
     multicore_launch_core1(core1);
+
+    PortMode activeMode = PortMode::CONTROLLER;
+    uint64_t portEmptySince = 0;
+    PortMode nextMode = PortMode::CONTROLLER;
 
     bool vmuAttached = false;
     bool slot2Attached = false;
@@ -329,7 +385,50 @@ void core0()
             gStore->setAttached(vmuAttached);
         }
 
-        mainPeripheral.task(now);
+        // Present the port as whatever kind of USB device was plugged in last; with only a
+        // keyboard or a mouse attached, the port becomes that device
+        PortMode wanted = PortMode::CONTROLLER;
+        switch (usb_preferred_input())
+        {
+            case UsbInputKind::KEYBOARD: wanted = PortMode::KEYBOARD; break;
+            case UsbInputKind::MOUSE: wanted = PortMode::MOUSE; break;
+            default: break;
+        }
+        if (activeMode != PortMode::NONE && wanted != activeMode)
+        {
+            // Go quiet first so the console sees the old device leave
+            activeMode = PortMode::NONE;
+            nextMode = wanted;
+            portEmptySince = now;
+        }
+        else if (activeMode == PortMode::NONE)
+        {
+            nextMode = wanted;
+            if (now - portEmptySince > SWAP_GAP_US)
+            {
+                activeMode = nextMode;
+            }
+        }
+        gPortMode = activeMode;
+
+        switch (activeMode)
+        {
+            case PortMode::CONTROLLER: mainPeripheral.task(now); break;
+            case PortMode::KEYBOARD: keyboardPeripheral.task(now); break;
+            case PortMode::MOUSE: mousePeripheral.task(now); break;
+            default:
+            {
+                // Nobody answers: keep the bus receiving, ignore what arrives
+                MapleBusInterface::Status st = bus->processEvents(now);
+                if (st.phase != MapleBusInterface::Phase::READ_IN_PROGRESS
+                    && st.phase != MapleBusInterface::Phase::WAITING_FOR_READ_START
+                    && st.phase != MapleBusInterface::Phase::WRITE_IN_PROGRESS)
+                {
+                    bus->startRead(1000000);
+                }
+            }
+            break;
+        }
         led_task(gStore->getLastActivityTime());
     }
 }

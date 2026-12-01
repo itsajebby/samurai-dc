@@ -40,6 +40,28 @@ Plug the controller into the hub's controller port (any port works).
 
 Wireless receivers and Switch Pro controllers are not supported yet.
 
+### Keyboard and mouse
+
+A Dreamcast keyboard or mouse plugs into a controller port on its own, so the adapter
+switches what the port is:
+
+- The port presents itself as the most recently plugged-in kind of USB device that is
+  still connected: gamepad (controller with VMU and slot 2), keyboard, or mouse. Unplug it
+  and the port falls back to whatever else is connected.
+- On a switch, the port goes quiet for 1.5 s so the console sees one device leave and
+  the other arrive. The OLED shows `KEYBOARD` or `MOUSE` in those modes.
+- Keyboards and mice are read in USB boot protocol (TinyUSB's default for them), so
+  any standard USB keyboard or mouse works, including through a hub. Wireless ones with a
+  USB receiver usually work too, since most receivers support boot protocol.
+- Keyboard: reported as a US 104-key Dreamcast keyboard (definition `02050080`, from a
+  real keyboard). Dreamcast keyboards use USB HID key codes, so keys pass straight through.
+- Mouse: left, right and middle buttons, X/Y movement and the wheel. The wheel direction
+  on the Dreamcast is unconfirmed; if scrolling comes out inverted, flip the sign in
+  `src/clientLib/DreamcastMouse.hpp`.
+
+Encoding follows Flycast's keyboard and mouse emulation; `tools/tests/kbmouse_test.cpp`
+checks it.
+
 Mapping to the Dreamcast controller:
 
 | Dreamcast | Xbox / XInput | Generic HID (default order) |
@@ -119,6 +141,11 @@ Output: `build/src/main/Client/client-usb4maple.uf2`. Needs CMake 3.13+ and
 arm-none-eabi-gcc 13 or later.
 
 ### RAM layout note
+
+Free RAM in the current build is about 19 KB. The VMU clock no longer uses
+`mktime`/`gmtime` (which pulled newlib's time zone parser and `sscanf` into RAM); it uses
+plain calendar arithmetic, checked against `gmtime` from 1938 to 2100.
+
 
 The firmware runs from RAM (`copy_to_ram`) so the Maple bus keeps its timing while
 internal flash is written, and the 128 KB VMU image is in RAM as well. To fit, FatFs, the

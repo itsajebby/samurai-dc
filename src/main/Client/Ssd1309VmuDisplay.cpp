@@ -40,12 +40,17 @@ void Ssd1309VmuDisplay::task()
 }
 
 void Ssd1309VmuDisplay::draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
-                             const Mic& mic)
+                             const Mic& mic, uint8_t portMode)
 {
     mOled.clearScreen();
     if (menu.open)
     {
         drawMenu(status, menu);
+    }
+    else if (portMode == 2 || portMode == 3)
+    {
+        // Keyboard or mouse: no VMU on this port
+        mOled.setScreenText(portMode == 2 ? 16 : 34, 24, 2, portMode == 2 ? "KEYBOARD" : "MOUSE");
     }
     else
     {

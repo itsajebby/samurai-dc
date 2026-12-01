@@ -53,8 +53,10 @@ public:
 
     //! Redraws everything
     //! @param[in] frame  The VMU picture: 48 Maple words, 1 bit per pixel, as the console sent it
+    //! @param[in] portMode  What the port presents: 1 controller, 2 keyboard, 3 mouse,
+    //!                      0 swapping
     virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
-                      const Mic& mic) = 0;
+                      const Mic& mic, uint8_t portMode) = 0;
 
     //! Moves pending data to the panel; call often
     virtual void task() = 0;

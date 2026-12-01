@@ -124,7 +124,7 @@ public:
                 out.reservePayload(3);
                 out.appendPayload(getFunctionCode());
                 uint32_t payload[2] = {
-                    (mPressedChangeKeys << 24)
+                    static_cast<uint32_t>(mPressedChangeKeys << 24)
                         | ((mLedState.shiftLedOn ? 0x80 : 0) << 16)
                         | ((mLedState.powerLedOn ? 0x40 : 0) << 16)
                         | ((mLedState.kanaLedOn ? 0x20 : 0) << 16)
@@ -133,7 +133,7 @@ public:
                         | ((mLedState.numLockLedOn ? 0x01 : 0) << 16)
                         | (mPressedKeys[0] << 8)
                         | mPressedKeys[1],
-                    (mPressedKeys[2] << 24)
+                    static_cast<uint32_t>(mPressedKeys[2] << 24)
                         | (mPressedKeys[3] << 16)
                         | (mPressedKeys[4] << 8)
                         | mPressedKeys[5]

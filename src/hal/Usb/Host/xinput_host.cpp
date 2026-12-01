@@ -20,9 +20,13 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "pico.h"
+// Parsing, enumeration and the periodic task run from flash (__in_flash) to save RAM:
+// they are only called from the USB task, never from an interrupt.
 #include "xinput_host.hpp"
 #include "GamepadHost.hpp"
 #include "RumbleState.hpp"
+#include "InputHosts.hpp"
 
 #include "tusb.h"
 #include "host/usbh.h"
@@ -165,7 +169,7 @@ void sendNeutral()
     }
 }
 
-void parseX360(const uint8_t* b, uint32_t len)
+__in_flash("usbhost") void parseX360(const uint8_t* b, uint32_t len)
 {
     // 20-byte report: 00 14, buttons (2 bytes), LT, RT, LX, LY, RX, RY (int16 LE)
     if (len < 14 || b[0] != 0x00 || b[1] < 0x14 || !gHost)
@@ -195,7 +199,7 @@ void parseX360(const uint8_t* b, uint32_t len)
     gHost->setControls(c);
 }
 
-void parseXone(Pad* p, const uint8_t* b, uint32_t len)
+__in_flash("usbhost") void parseXone(Pad* p, const uint8_t* b, uint32_t len)
 {
     if (len < 4)
     {
@@ -250,7 +254,7 @@ bool xinput_deinit(void)
     return true;
 }
 
-bool xinput_open(uint8_t rhport, uint8_t daddr, tusb_desc_interface_t const* itf, uint16_t max_len)
+__in_flash("usbhost") bool xinput_open(uint8_t rhport, uint8_t daddr, tusb_desc_interface_t const* itf, uint16_t max_len)
 {
     (void)rhport;
     if (itf->bInterfaceClass != TUSB_CLASS_VENDOR_SPECIFIC)
@@ -336,6 +340,7 @@ bool xinput_set_config(uint8_t daddr, uint8_t itf_num)
     Pad* p = findPad(daddr);
     if (p && p->itf == itf_num)
     {
+        usb_input_connected(UsbInputKind::GAMEPAD);
         armIn(p);
     }
     usbh_driver_set_config_complete(daddr, itf_num);
@@ -378,6 +383,7 @@ void xinput_close(uint8_t daddr)
     if (p)
     {
         p->type = PadType::NONE;
+        usb_input_disconnected(UsbInputKind::GAMEPAD);
         sendNeutral();
     }
 }
@@ -418,7 +424,7 @@ bool xinput_connected()
     return false;
 }
 
-void xinput_task(uint64_t nowUs)
+__in_flash("usbhost") void xinput_task(uint64_t nowUs)
 {
     for (uint8_t i = 0; i < MAX_PADS; ++i)
     {

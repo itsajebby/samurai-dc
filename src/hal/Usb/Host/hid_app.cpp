@@ -24,6 +24,10 @@
  *
  */
 
+#include "pico.h"
+// The TinyUSB HID callbacks below run from flash (__in_flash) to save RAM in copy_to_ram
+// builds. They are only called from the USB task (tuh_task), never from an interrupt,
+// and the USB task never runs while flash is being written.
 #include "hid_app.hpp"
 
 #include "bsp/board.h"
@@ -37,6 +41,7 @@
 #include "RumbleState.hpp"
 #include "HidGamepad.hpp"
 #include "xinput_host.hpp"
+#include "InputHosts.hpp"
 
 static GamepadHost* pGamepadHost = nullptr;
 
@@ -260,6 +265,80 @@ void set_gamepad_host(GamepadHost* ctrlr)
   xinput_set_targets(ctrlr, &usb_rumble);
 }
 
+//
+// Input device bookkeeping: which kinds are connected, and which came last. The client
+// firmware uses this to present itself as a controller, keyboard or mouse.
+//
+static volatile uint8_t input_count[4] = {};
+static volatile uint32_t input_seq[4] = {};
+static uint32_t input_counter = 0;
+
+void usb_input_connected(UsbInputKind kind)
+{
+  const uint8_t k = static_cast<uint8_t>(kind);
+  input_count[k] = input_count[k] + 1;
+  input_seq[k] = ++input_counter;
+}
+
+void usb_input_disconnected(UsbInputKind kind)
+{
+  const uint8_t k = static_cast<uint8_t>(kind);
+  if (input_count[k] > 0)
+  {
+    input_count[k] = input_count[k] - 1;
+  }
+}
+
+UsbInputKind usb_preferred_input()
+{
+  UsbInputKind best = UsbInputKind::NONE;
+  uint32_t bestSeq = 0;
+  for (uint8_t k = 1; k < 4; ++k)
+  {
+    if (input_count[k] > 0 && input_seq[k] >= bestSeq)
+    {
+      bestSeq = input_seq[k];
+      best = static_cast<UsbInputKind>(k);
+    }
+  }
+  return best;
+}
+
+// Boot-protocol keyboards and mice
+static KeyboardHost* pKeyboardHost = nullptr;
+static MouseHost* pMouseHost = nullptr;
+
+void set_keyboard_host(KeyboardHost* host)
+{
+  pKeyboardHost = host;
+}
+
+void set_mouse_host(MouseHost* host)
+{
+  pMouseHost = host;
+}
+
+struct BootDevice
+{
+  bool used;
+  uint8_t dev_addr;
+  uint8_t instance;
+  UsbInputKind kind;
+};
+static BootDevice boot_devices[4] = {};
+
+static BootDevice* find_boot(uint8_t dev_addr, uint8_t instance)
+{
+  for (BootDevice& b : boot_devices)
+  {
+    if (b.used && b.dev_addr == dev_addr && b.instance == instance)
+    {
+      return &b;
+    }
+  }
+  return nullptr;
+}
+
 // Generic HID gamepads and joysticks (anything that is not a DualShock 4)
 struct GenericPad
 {
@@ -325,14 +404,35 @@ void hid_app_task(uint64_t timeUs)
 // can be used to parse common/simple enough descriptor.
 // Note: if report descriptor length > CFG_TUH_ENUMERATION_BUFSIZE, it will be skipped
 // therefore report_desc = NULL, desc_len = 0
-void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len)
+__in_flash("usbhost") void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len)
 {
   uint16_t vid, pid;
   tuh_vid_pid_get(dev_addr, &vid, &pid);
 
+  const uint8_t itf_protocol = tuh_hid_interface_protocol(dev_addr, instance);
+  if (itf_protocol == HID_ITF_PROTOCOL_KEYBOARD || itf_protocol == HID_ITF_PROTOCOL_MOUSE)
+  {
+    // Boot protocol (TinyUSB's default for these): fixed report layouts
+    for (BootDevice& b : boot_devices)
+    {
+      if (!b.used)
+      {
+        b.used = true;
+        b.dev_addr = dev_addr;
+        b.instance = instance;
+        b.kind = (itf_protocol == HID_ITF_PROTOCOL_KEYBOARD) ? UsbInputKind::KEYBOARD : UsbInputKind::MOUSE;
+        usb_input_connected(b.kind);
+        tuh_hid_receive_report(dev_addr, instance);
+        break;
+      }
+    }
+    return;
+  }
+
   // Sony DualShock 4 [CUH-ZCT2x]
   if ( is_sony_ds4(dev_addr) )
   {
+    usb_input_connected(UsbInputKind::GAMEPAD);
     ds4_vibration_client.mount(dev_addr, instance);
     // request to receive report
     // tuh_hid_report_received_cb() will be invoked when report is available
@@ -352,6 +452,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
           g.used = true;
           g.dev_addr = dev_addr;
           g.instance = instance;
+          usb_input_connected(UsbInputKind::GAMEPAD);
           tuh_hid_receive_report(dev_addr, instance);
         }
         break;
@@ -361,21 +462,38 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
 }
 
 // Invoked when device with hid interface is un-mounted
-void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
+__in_flash("usbhost") void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
 {
   if (ds4_vibration_client.isDevice(dev_addr, instance))
   {
     ds4_vibration_client.unmount();
+    usb_input_disconnected(UsbInputKind::GAMEPAD);
   }
   GenericPad* g = find_generic(dev_addr, instance);
   if (g != nullptr)
   {
     g->used = false;
+    usb_input_disconnected(UsbInputKind::GAMEPAD);
     send_neutral();
+  }
+  BootDevice* b = find_boot(dev_addr, instance);
+  if (b != nullptr)
+  {
+    b->used = false;
+    usb_input_disconnected(b->kind);
+    if (b->kind == UsbInputKind::KEYBOARD && pKeyboardHost != nullptr)
+    {
+      const uint8_t none[6] = {};
+      pKeyboardHost->setKeys(0, none);
+    }
+    else if (b->kind == UsbInputKind::MOUSE && pMouseHost != nullptr)
+    {
+      pMouseHost->addMotion(0, 0, 0, 0);
+    }
   }
 }
 
-void process_sony_ds4(uint8_t const* report, uint16_t len)
+__in_flash("usbhost") void process_sony_ds4(uint8_t const* report, uint16_t len)
 {
   //const char* dpad_str[] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW", "none" };
 
@@ -453,9 +571,25 @@ void process_sony_ds4(uint8_t const* report, uint16_t len)
 }
 
 // Invoked when received report from device via interrupt endpoint
-void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len)
+__in_flash("usbhost") void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len)
 {
-  if ( is_sony_ds4(dev_addr) )
+  BootDevice* boot = find_boot(dev_addr, instance);
+  if (boot != nullptr)
+  {
+    if (boot->kind == UsbInputKind::KEYBOARD && len >= 8 && pKeyboardHost != nullptr)
+    {
+      // Boot keyboard: modifiers, reserved, 6 key codes
+      pKeyboardHost->setKeys(report[0], &report[2]);
+    }
+    else if (boot->kind == UsbInputKind::MOUSE && len >= 3 && pMouseHost != nullptr)
+    {
+      // Boot mouse: buttons, X, Y (and the wheel, which most mice add as a 4th byte)
+      const int8_t wheel = (len >= 4) ? static_cast<int8_t>(report[3]) : 0;
+      pMouseHost->addMotion(report[0] & 0x1F, static_cast<int8_t>(report[1]),
+                            static_cast<int8_t>(report[2]), wheel);
+    }
+  }
+  else if ( is_sony_ds4(dev_addr) )
   {
     process_sony_ds4(report, len);
   }
