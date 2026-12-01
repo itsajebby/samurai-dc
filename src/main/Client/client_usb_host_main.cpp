@@ -22,36 +22,6 @@
 // SOFTWARE.
 
 #ifndef ENABLE_UNIT_TEST
-#include "configuration.h"
-
-// Board pin map. The defaults are DreamPicoPort's own; a board build (for example the
-// client-usb4maple target) overrides them with compile definitions.
-#ifndef CLIENT_BUZZER_PIN
-    #define CLIENT_BUZZER_PIN 21
-#endif
-#ifndef CLIENT_MAPLE_PIN_A
-    #define CLIENT_MAPLE_PIN_A P1_BUS_START_PIN
-#endif
-#ifndef CLIENT_MAPLE_DIR_PIN
-    #define CLIENT_MAPLE_DIR_PIN P1_DIR_PIN
-#endif
-// OLED: set CLIENT_OLED_I2C_IDX (0 or 1) and CLIENT_OLED_SDA_PIN (SCL is the next pin)
-#ifndef CLIENT_OLED_I2C_IDX
-    #define CLIENT_OLED_I2C_IDX -1
-#endif
-#ifndef CLIENT_OLED_SDA_PIN
-    #define CLIENT_OLED_SDA_PIN 26
-#endif
-#ifndef CLIENT_OLED_ADDR
-    #define CLIENT_OLED_ADDR 0x3C
-#endif
-// The console sends VMU frames rotated 180 degrees (a VMU sits upside down in the pad)
-#ifndef CLIENT_OLED_ROTATE_180
-    #define CLIENT_OLED_ROTATE_180 1
-#endif
-
-#define BUZZER_PIN CLIENT_BUZZER_PIN
-
 
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
@@ -79,83 +49,20 @@
 #include "DreamcastTimer.hpp"
 
 #include "led.hpp"
-#include "pico/sync.h"
-#if CLIENT_OLED_I2C_IDX >= 0
-#include "I2cDriver.hpp"
-#include "Ssd1309.hpp"
-#endif
 
 #include <memory>
 #include <algorithm>
 
+#define BUZZER_PIN 21
 
 PassiveBuzzer buzzer(BUZZER_PIN, 2, CPU_FREQ_KHZ * 1000, 1000000.0);
 
 void hid_set_controller(client::DreamcastController* ctrlr);
 
-// Latest VMU frame: 48x32 pixels, 1 bit each, 48 Maple words. Written on core 0 by the
-// Maple handler, drawn on core 1.
-static uint32_t gVmuFrame[48] = {};
-static volatile bool gVmuFrameNew = true;
-static critical_section_t gVmuFrameLock;
-
 void screenCb(const uint32_t* screen, uint32_t len)
 {
-    critical_section_enter_blocking(&gVmuFrameLock);
-    memset(gVmuFrame, 0, sizeof(gVmuFrame));
-    memcpy(gVmuFrame, screen, std::min<uint32_t>(len, 48) * sizeof(uint32_t));
-    gVmuFrameNew = true;
-    critical_section_exit(&gVmuFrameLock);
+    // TODO: Fill in
 }
-
-#if CLIENT_OLED_I2C_IDX >= 0
-//! Draws the VMU frame at 2x scale (96x64), centred on the 128x64 OLED
-static void drawVmuFrame(Ssd1309& oled)
-{
-    uint32_t frame[48];
-    critical_section_enter_blocking(&gVmuFrameLock);
-    memcpy(frame, gVmuFrame, sizeof(frame));
-    gVmuFrameNew = false;
-    critical_section_exit(&gVmuFrameLock);
-
-    // Destination image in the panel's native page format: 8 pages of 96 column bytes,
-    // bit 0 of each byte is the top row of its page
-    static uint8_t img[(64 / 8) * 96];
-    memset(img, 0, sizeof(img));
-    for (uint32_t y = 0; y < 32; ++y)
-    {
-        for (uint32_t x = 0; x < 48; ++x)
-        {
-            // Byte k of the frame is the most significant byte first within each word
-            const uint32_t bit = y * 48 + x;
-            const uint32_t k = bit / 8;
-            const uint8_t byte = (frame[k / 4] >> (24 - 8 * (k % 4))) & 0xFF;
-            if (!(byte & (0x80 >> (bit % 8))))
-            {
-                continue;
-            }
-            uint32_t dx = x, dy = y;
-            if (CLIENT_OLED_ROTATE_180)
-            {
-                dx = 47 - x;
-                dy = 31 - y;
-            }
-            for (uint32_t sy = 0; sy < 2; ++sy)
-            {
-                const uint32_t row = dy * 2 + sy;
-                for (uint32_t sx = 0; sx < 2; ++sx)
-                {
-                    const uint32_t col = dx * 2 + sx;
-                    img[(row / 8) * 96 + col] |= (1 << (row % 8));
-                }
-            }
-        }
-    }
-    oled.clearScreen();
-    oled.setScreenData(16, 0, img, 96, 64, Ssd1309::DataFormat::EIGHT_BIT_ROWS);
-    oled.queueScreenWrite();
-}
-#endif
 
 void setTimeCb(const client::DreamcastTimer::SetTime& setTime)
 {
@@ -187,42 +94,23 @@ void core1()
 
     usb_init();
 
-#if CLIENT_OLED_I2C_IDX >= 0
-    I2cDriver i2c(CLIENT_OLED_I2C_IDX, 400 * 1000, CLIENT_OLED_SDA_PIN);
-    Ssd1309 oled(CLIENT_OLED_ADDR);
-    i2c.addDevice(&oled);
-    uint64_t lastDraw = 0;
-#endif
-
     while (true)
     {
         usb_task(time_us_64());
         mem->process();
-#if CLIENT_OLED_I2C_IDX >= 0
-        // Redraw on a new frame, at most 30 times a second
-        const uint64_t now = time_us_64();
-        if (gVmuFrameNew && now - lastDraw > 33000)
-        {
-            lastDraw = now;
-            drawVmuFrame(oled);
-        }
-        i2c.process();
-#endif
     }
 }
 
 // First Core Process
 void core0()
 {
-    critical_section_init(&gVmuFrameLock);
     set_sys_clock_khz(CPU_FREQ_KHZ, true);
 
     // Startup tone
     buzzer.buzz({.priority=1, .frequency=2732.0, .seconds=1.0});
 
     // Create the bus for client-mode operation
-    std::shared_ptr<MapleBusInterface> bus =
-        create_maple_bus(CLIENT_MAPLE_PIN_A, CLIENT_MAPLE_DIR_PIN, DIR_OUT_HIGH);
+    std::shared_ptr<MapleBusInterface> bus = create_maple_bus(P1_BUS_START_PIN, P1_DIR_PIN, DIR_OUT_HIGH);
 
     // Main peripheral (address of 0x20) with 1 function: controller
     client::DreamcastMainPeripheral mainPeripheral(
