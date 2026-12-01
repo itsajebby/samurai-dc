@@ -14,7 +14,7 @@ for USB4MAPLE adapter hardware: an RP2040 with a USB hub, an SSD1309 OLED and a 
 
 ## VMU saves
 
-- With a USB flash drive plugged into the hub (FAT32 or exFAT is not needed; FAT/FAT32),
+- With a USB flash drive plugged into the hub (formatted FAT32 or FAT16; exFAT is not supported),
   each VMU slot is a file: `SAMURAI/VMU1.BIN` ... `SAMURAI/VMU8.BIN`. Each is a raw
   128 KB VMU image, so files can be copied to and from emulators that use raw images.
   A missing slot file is created and formatted on first use. The last slot used is
