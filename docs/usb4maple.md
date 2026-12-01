@@ -27,9 +27,40 @@ for USB4MAPLE adapter hardware: an RP2040 with a USB hub, an SSD1309 OLED and a 
 - Plugging in or pulling the drive, or changing slot, "removes" the VMU for about 1.5 s
   and inserts the new one, like swapping a real VMU.
 
+## Controllers
+
+Plug the controller into the hub's controller port (any port works).
+
+| Controller | Notes |
+|---|---|
+| Wired Xbox 360 and XInput pads | Most third-party "XInput" pads and 8BitDo pads in X mode. Rumble works. |
+| Wired Xbox One / Series pads | Rumble works. |
+| DualShock 4 | DreamPicoPort's original support. Rumble works. |
+| Generic USB HID gamepads and joysticks | Read from the pad's own HID descriptor. No rumble. |
+
+Wireless receivers and Switch Pro controllers are not supported yet.
+
+Mapping to the Dreamcast controller:
+
+| Dreamcast | Xbox / XInput | Generic HID (default order) |
+|---|---|---|
+| A / B / X / Y | A / B / X / Y | button 2 / 3 / 1 / 4 |
+| C / Z | RB / LB | button 6 / 5 |
+| D | left stick click | button 11 |
+| Start | Start (Menu) | button 10 |
+| L / R triggers | LT / RT | Z / Rz axes, or buttons 7 / 8 |
+| Analog stick, D-pad | left stick, D-pad | X / Y, hat switch |
+| Slot menu (hold) | Back (View) or Guide | button 9 or 13 |
+
+The generic order is the PlayStation-style layout most DirectInput pads use. A pad whose
+buttons land in the wrong places gets an entry in the `OVERRIDES` table in
+`src/hal/Usb/Host/HidGamepad.cpp` (vendor ID, product ID, button order). The parser has a
+host-side test: `tools/tests/hid_gamepad_test.cpp`.
+
 ## Slot menu
 
-Hold the gamepad's menu button (Options on a DualShock 4) for half a second. The OLED
+Hold the gamepad's menu button (Back/View or Guide on Xbox pads, Options on a DualShock 4,
+select/home on generic pads) for half a second. The OLED
 shows the slot picker and the console sees a neutral controller. D-pad left/right picks
 a slot; releasing the button loads it.
 

@@ -20,6 +20,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "pico.h"
+// Core 1 functions run from flash (__in_flash) to save RAM. That is safe because they never
+// run on core 0, in an interrupt, or while flash is being written: the SDK's flash
+// routines (called from flushFlash) restore flash access before they return. read(),
+// write() and markDirty() are called by the Maple side on core 0 and stay in RAM.
 #include "VmuStore.hpp"
 #include "msc_disk.hpp"
 
@@ -53,7 +58,7 @@ static const char* const SLOT_PATH = "0:/SAMURAI/SLOT.TXT";
 // reject very large transfers)
 static const UINT IO_CHUNK = 8 * 1024;
 
-static bool readAll(FIL* f, uint8_t* buf, UINT len)
+__in_flash("vmustore") static bool readAll(FIL* f, uint8_t* buf, UINT len)
 {
     for (UINT done = 0; done < len; done += IO_CHUNK)
     {
@@ -67,7 +72,7 @@ static bool readAll(FIL* f, uint8_t* buf, UINT len)
     return true;
 }
 
-static bool writeAll(FIL* f, const uint8_t* buf, UINT len)
+__in_flash("vmustore") static bool writeAll(FIL* f, const uint8_t* buf, UINT len)
 {
     for (UINT done = 0; done < len; done += IO_CHUNK)
     {
@@ -81,7 +86,7 @@ static bool writeAll(FIL* f, const uint8_t* buf, UINT len)
     return true;
 }
 
-static void slotPath(char* out, size_t len, uint8_t slot)
+__in_flash("vmustore") static void slotPath(char* out, size_t len, uint8_t slot)
 {
     // "0:/SAMURAI/VMU<n>.BIN" (avoids pulling printf into this path)
     static const char prefix[] = "0:/SAMURAI/VMU";
@@ -96,7 +101,7 @@ static void slotPath(char* out, size_t len, uint8_t slot)
     memcpy(&out[sizeof(prefix)], suffix, sizeof(suffix));
 }
 
-static bool imageFormatted()
+__in_flash("vmustore") static bool imageFormatted()
 {
     const uint8_t* root = &gImage[ROOT_BLOCK * VmuStore::BLOCK_SIZE];
     for (uint32_t i = 0; i < 16; ++i)
@@ -198,7 +203,7 @@ void VmuStore::markDirty(uint32_t offset, uint32_t size)
 // Core 1 side
 //
 
-void VmuStore::requestSlot(uint8_t slot)
+__in_flash("vmustore") void VmuStore::requestSlot(uint8_t slot)
 {
     if (slot >= 1 && slot <= NUM_SLOTS)
     {
@@ -206,7 +211,7 @@ void VmuStore::requestSlot(uint8_t slot)
     }
 }
 
-VmuStore::Status VmuStore::getStatus()
+__in_flash("vmustore") VmuStore::Status VmuStore::getStatus()
 {
     Status s;
     s.source = mSource;
@@ -216,7 +221,7 @@ VmuStore::Status VmuStore::getStatus()
     return s;
 }
 
-bool VmuStore::anyDirty()
+__in_flash("vmustore") bool VmuStore::anyDirty()
 {
     bool dirty = false;
     critical_section_enter_blocking(&mLock);
@@ -228,7 +233,7 @@ bool VmuStore::anyDirty()
     return dirty;
 }
 
-bool VmuStore::flush()
+__in_flash("vmustore") bool VmuStore::flush()
 {
     if (!anyDirty())
     {
@@ -248,7 +253,7 @@ bool VmuStore::flush()
     return ok;
 }
 
-bool VmuStore::flushUsb()
+__in_flash("vmustore") bool VmuStore::flushUsb()
 {
     if (!mFileOpen)
     {
@@ -294,7 +299,7 @@ bool VmuStore::flushUsb()
     return f_sync(&gFile) == FR_OK;
 }
 
-bool VmuStore::flushFlash()
+__in_flash("vmustore") bool VmuStore::flushFlash()
 {
     const uint32_t blocksPerSector = FLASH_SECTOR_SIZE / BLOCK_SIZE;
     for (uint32_t sector = 0; sector < IMAGE_SIZE / FLASH_SECTOR_SIZE; ++sector)
@@ -324,7 +329,7 @@ bool VmuStore::flushFlash()
     return true;
 }
 
-void VmuStore::loadFlash()
+__in_flash("vmustore") void VmuStore::loadFlash()
 {
     memcpy(gImage, reinterpret_cast<const void*>(XIP_BASE + mFlashOffset), IMAGE_SIZE);
     memset(mDirty, 0, sizeof(mDirty));
@@ -336,7 +341,7 @@ void VmuStore::loadFlash()
     mSource = Source::FLASH;
 }
 
-bool VmuStore::mountDrive()
+__in_flash("vmustore") bool VmuStore::mountDrive()
 {
     if (f_mount(&gFs, "0:", 1) != FR_OK)
     {
@@ -346,7 +351,7 @@ bool VmuStore::mountDrive()
     return r == FR_OK || r == FR_EXIST;
 }
 
-uint8_t VmuStore::loadSlotNumber()
+__in_flash("vmustore") uint8_t VmuStore::loadSlotNumber()
 {
     FIL f;
     uint8_t slot = 1;
@@ -363,7 +368,7 @@ uint8_t VmuStore::loadSlotNumber()
     return slot;
 }
 
-void VmuStore::saveSlotNumber(uint8_t slot)
+__in_flash("vmustore") void VmuStore::saveSlotNumber(uint8_t slot)
 {
     FIL f;
     if (f_open(&f, SLOT_PATH, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
@@ -375,7 +380,7 @@ void VmuStore::saveSlotNumber(uint8_t slot)
     }
 }
 
-bool VmuStore::loadUsb(uint8_t slot)
+__in_flash("vmustore") bool VmuStore::loadUsb(uint8_t slot)
 {
     char path[32];
     slotPath(path, sizeof(path), slot);
@@ -419,7 +424,7 @@ bool VmuStore::loadUsb(uint8_t slot)
     return true;
 }
 
-void VmuStore::process(uint64_t nowUs)
+__in_flash("vmustore") void VmuStore::process(uint64_t nowUs)
 {
     if (mPhaseStartUs == 0)
     {

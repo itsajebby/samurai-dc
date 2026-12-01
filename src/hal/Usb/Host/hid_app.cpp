@@ -34,6 +34,9 @@
 #include <string.h>
 
 #include "VibrationObserver.hpp"
+#include "RumbleState.hpp"
+#include "HidGamepad.hpp"
+#include "xinput_host.hpp"
 
 static GamepadHost* pGamepadHost = nullptr;
 
@@ -231,14 +234,63 @@ typedef struct TU_ATTR_PACKED
 
 } sony_ds4_report_t;
 
+// Rumble for pads served from the USB core (XInput). The DualShock 4 client keeps its
+// original behaviour.
+static RumbleState usb_rumble;
+
+class RumbleFanout : public VibrationObserver
+{
+public:
+  virtual void vibrate(float frequency, float intensity, int8_t inclination, float duration) final
+  {
+    ds4_vibration_client.vibrate(frequency, intensity, inclination, duration);
+    usb_rumble.vibrate(frequency, intensity, inclination, duration);
+  }
+};
+static RumbleFanout rumble_fanout;
+
 VibrationObserver* get_usb_vibration_observer()
 {
-  return &ds4_vibration_client;
+  return &rumble_fanout;
 }
 
 void set_gamepad_host(GamepadHost* ctrlr)
 {
   pGamepadHost = ctrlr;
+  xinput_set_targets(ctrlr, &usb_rumble);
+}
+
+// Generic HID gamepads and joysticks (anything that is not a DualShock 4)
+struct GenericPad
+{
+  bool used;
+  uint8_t dev_addr;
+  uint8_t instance;
+  HidGamepad pad;
+};
+static GenericPad generic_pads[2] = {};
+
+static GenericPad* find_generic(uint8_t dev_addr, uint8_t instance)
+{
+  for (GenericPad& g : generic_pads)
+  {
+    if (g.used && g.dev_addr == dev_addr && g.instance == instance)
+    {
+      return &g;
+    }
+  }
+  return nullptr;
+}
+
+static void send_neutral()
+{
+  if (pGamepadHost != nullptr)
+  {
+    GamepadHost::Controls c = {};
+    c.hat = GamepadHost::Hat::NEUTRAL;
+    c.lx = c.ly = c.rx = c.ry = 128;
+    pGamepadHost->setControls(c);
+  }
 }
 
 // check if device is Sony DualShock 4
@@ -261,6 +313,7 @@ static inline bool is_sony_ds4(uint8_t dev_addr)
 void hid_app_task(uint64_t timeUs)
 {
   ds4_vibration_client.task(timeUs);
+  xinput_task(timeUs);
 }
 
 //--------------------------------------------------------------------+
@@ -274,8 +327,6 @@ void hid_app_task(uint64_t timeUs)
 // therefore report_desc = NULL, desc_len = 0
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len)
 {
-  (void)desc_report;
-  (void)desc_len;
   uint16_t vid, pid;
   tuh_vid_pid_get(dev_addr, &vid, &pid);
 
@@ -290,6 +341,23 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
       printf("Error: cannot request to receive report\r\n");
     }
   }
+  else if (desc_report != nullptr && desc_len > 0)
+  {
+    for (GenericPad& g : generic_pads)
+    {
+      if (!g.used)
+      {
+        if (g.pad.parse(desc_report, desc_len, vid, pid))
+        {
+          g.used = true;
+          g.dev_addr = dev_addr;
+          g.instance = instance;
+          tuh_hid_receive_report(dev_addr, instance);
+        }
+        break;
+      }
+    }
+  }
 }
 
 // Invoked when device with hid interface is un-mounted
@@ -298,6 +366,12 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
   if (ds4_vibration_client.isDevice(dev_addr, instance))
   {
     ds4_vibration_client.unmount();
+  }
+  GenericPad* g = find_generic(dev_addr, instance);
+  if (g != nullptr)
+  {
+    g->used = false;
+    send_neutral();
   }
 }
 
@@ -384,6 +458,15 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
   if ( is_sony_ds4(dev_addr) )
   {
     process_sony_ds4(report, len);
+  }
+  else
+  {
+    GenericPad* g = find_generic(dev_addr, instance);
+    GamepadHost::Controls c;
+    if (g != nullptr && pGamepadHost != nullptr && g->pad.decode(report, len, c))
+    {
+      pGamepadHost->setControls(c);
+    }
   }
 
   // continue to request to receive report
