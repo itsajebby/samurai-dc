@@ -35,7 +35,7 @@ void led_init()
     if (CLIENT_LED_PIN >= 0)
     {
         gpio_init(CLIENT_LED_PIN);
-        gpio_set_dir_out_masked(1<<CLIENT_LED_PIN);
+        gpio_set_dir_out_masked(1u << (CLIENT_LED_PIN & 31));
     }
 }
 
