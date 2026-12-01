@@ -34,6 +34,7 @@
 //   CLIENT_BUZZER_PIN         passive buzzer / speaker (GP6)
 //   CLIENT_OLED_I2C_IDX, CLIENT_OLED_SDA_PIN   OLED I2C (I2C1, SDA GP26 / SCL GP27)
 //   CLIENT_MIC_ADC_PIN        analog mic input from the 3.5 mm TRRS jack's preamp (GP28)
+//   CLIENT_VOICE_PWM_PIN      voice chat audio out to the jack's earpiece (GP29)
 
 #ifndef ENABLE_UNIT_TEST
 
@@ -71,6 +72,7 @@
 #include "SlotMenu.hpp"
 #include "Ssd1309VmuDisplay.hpp"
 #include "AdcMicSource.hpp"
+#include "PwmVoiceOut.hpp"
 #include "DreamcastMicrophone.hpp"
 #include "DreamcastKeyboard.hpp"
 #include "DreamcastMouse.hpp"
@@ -113,6 +115,7 @@ static std::shared_ptr<VmuStore> gStore;
 static SlotMenu* gMenu = nullptr;
 static client::DreamcastMicrophone* gMic = nullptr;
 static AdcMicSource* gMicSource = nullptr;
+static PwmVoiceOut* gVoiceOut = nullptr;
 static client::DreamcastMouse* gMouse = nullptr;
 static volatile bool gMicAttached = false;
 
@@ -206,13 +209,15 @@ void core1()
                                  heapLowest, gMenu->diagOpen(), usb_last_input_info(),
                                  gMenu->rawControls()};
         VmuDisplay::Mic mic = {gMicAttached, gMicAttached && gMic->isSampling(),
-                               gMicAttached ? gMic->peak() : static_cast<uint16_t>(0)};
+                               gMicAttached ? gMic->peak() : static_cast<uint16_t>(0),
+                               gVoiceOut->peak()};
         const bool attached = gStore->wantAttached() && gPortMode == PortMode::CONTROLLER;
         const uint32_t sig = (static_cast<uint32_t>(st.source) << 0) | (st.slot << 4)
                              | (st.busy << 8) | (st.driveError << 9) | (attached << 10)
                              | (menu.open << 11) | (menu.slot << 12) | (menu.mic << 16)
                              | (mic.enabled << 17) | (mic.sampling << 18)
                              | (static_cast<uint32_t>(mic.peak >> 11) << 19)
+                             | (static_cast<uint32_t>(mic.voicePeak >> 13) << 28)
                              | (static_cast<uint32_t>(gPortMode) << 24)
                              | (static_cast<uint32_t>(menu.diag) << 26)
                              | (static_cast<uint32_t>(gSettings.oledFlip) << 27);
@@ -317,8 +322,12 @@ void core0()
     // menu switches slot 2 between the rumble pack and the mic.
     static AdcMicSource micSource(CLIENT_MIC_ADC_PIN);
     gMicSource = &micSource;
+    // Voice chat from the console to the headset earpiece (samurai-dc extension)
+    static PwmVoiceOut voiceOut(CLIENT_VOICE_PWM_PIN);
+    voiceOut.init();
+    gVoiceOut = &voiceOut;
     std::shared_ptr<client::DreamcastMicrophone> dreamcastMic =
-        std::make_shared<client::DreamcastMicrophone>(micSource);
+        std::make_shared<client::DreamcastMicrophone>(micSource, &voiceOut);
     gMic = dreamcastMic.get();
     std::shared_ptr<client::DreamcastPeripheral> mic =
         std::make_shared<client::DreamcastPeripheral>(
@@ -449,6 +458,7 @@ void core0()
             }
             break;
         }
+        voiceOut.task();
         led_task(gStore->getLastActivityTime());
     }
 }

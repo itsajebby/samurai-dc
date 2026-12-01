@@ -28,6 +28,18 @@ struct FakeSource : public MicSource
     }
 };
 
+struct FakeSink : public VoiceSink
+{
+    uint32_t rate = 0;
+    uint8_t volume = 0;
+    std::vector<int16_t> got;
+    void setRate(uint32_t hz) override { rate = hz; }
+    void setVolume(uint8_t v) override { volume = v; }
+    void push(const int16_t* s, uint32_t n) override { got.insert(got.end(), s, s + n); }
+    uint32_t queued() const override { return static_cast<uint32_t>(got.size()); }
+    uint32_t capacity() const override { return 1023; }
+};
+
 static MaplePacket cmd(uint8_t sub, uint8_t dt1)
 {
     MaplePacket p({.command = COMMAND_MIC_CONTROL, .recipientAddr = 0x02, .senderAddr = 0x00, .length = 2},
@@ -85,6 +97,60 @@ int main()
                       {DEVICE_FN_AUDIO_INPUT});
     MaplePacket out6(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
     CHECK(!mic.handlePacket(other, out6));
+
+    // --- Voice chat extension ---
+    // Without a sink the voice subcommands are unknown, like a real mic
+    MaplePacket outV0(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
+    CHECK(mic.handlePacket(cmd(0x10, 0), outV0));
+    CHECK(outV0.frame.command == COMMAND_RESPONSE_UNKNOWN_COMMAND);
+
+    FakeSink sink;
+    client::DreamcastMicrophone vmic(src, &sink);
+    MaplePacket outV1(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
+    CHECK(vmic.handlePacket(cmd(0x10, 0), outV1));
+    CHECK(outV1.frame.command == COMMAND_RESPONSE_DATA_XFER);
+    CHECK(outV1.payload.size() == 4);
+    CHECK(outV1.payload[1] == 0x53444356);              // "SDCV" in memory order
+    CHECK(outV1.payload[2] == 0x01000001);              // version 1, max 256 samples (LE)
+    CHECK(outV1.payload[3] == 0xFF030303);              // capacity 1023 LE, rates 3, formats 3
+
+    // u-law play at 8 kHz: 3 samples, count in bytes 2-3 of the command word (LE)
+    // Command word memory bytes: 11 01 03 00 -> our word 0x11010300
+    // Samples (u-law): 0xAD 0x7F 0x80 (the encoder's output for 0x1234, -2, 0x7FFF)
+    MaplePacket play({.command = COMMAND_MIC_CONTROL, .recipientAddr = 0x02, .senderAddr = 0x00, .length = 3},
+                     {DEVICE_FN_AUDIO_INPUT, 0x11010300, 0xAD7F8000});
+    MaplePacket outV2(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
+    CHECK(vmic.handlePacket(play, outV2));
+    CHECK(outV2.frame.command == COMMAND_RESPONSE_DATA_XFER);
+    CHECK(sink.rate == 8000);
+    CHECK(sink.got.size() == 3);
+    printf("ulaw decoded %d %d %d\n", sink.got[0], sink.got[1], sink.got[2]);
+    // u-law is lossy: within the step size of the original values
+    CHECK(sink.got.size() == 3 && sink.got[0] > 0x1100 && sink.got[0] < 0x1300);
+    CHECK(sink.got.size() == 3 && sink.got[1] >= -8 && sink.got[1] <= 0);
+    CHECK(sink.got.size() == 3 && sink.got[2] > 30000);
+    // Reply: queued 3, free 1020 (LE pairs)
+    CHECK(outV2.payload[1] == 0x0300FC03);
+
+    // 16-bit play at 11 kHz: count 2, samples 0x1234 and -2 (LE bytes 34 12 FE FF)
+    MaplePacket play16({.command = COMMAND_MIC_CONTROL, .recipientAddr = 0x02, .senderAddr = 0x00, .length = 3},
+                       {DEVICE_FN_AUDIO_INPUT, 0x11040200, 0x3412FEFF});
+    MaplePacket outV3(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
+    CHECK(vmic.handlePacket(play16, outV3));
+    CHECK(sink.rate == 11025);
+    CHECK(sink.got.size() == 5 && sink.got[3] == 0x1234 && sink.got[4] == -2);
+
+    // Count larger than the data sent is clamped to the data
+    MaplePacket playBad({.command = COMMAND_MIC_CONTROL, .recipientAddr = 0x02, .senderAddr = 0x00, .length = 3},
+                        {DEVICE_FN_AUDIO_INPUT, 0x11016400, 0x00000000});
+    MaplePacket outV4(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
+    CHECK(vmic.handlePacket(playBad, outV4));
+    CHECK(sink.got.size() == 9);    // 4 u-law bytes in one word
+
+    // Volume
+    MaplePacket outV5(MaplePacket::Frame::defaultFrame(), std::vector<uint32_t>{});
+    CHECK(vmic.handlePacket(cmd(0x12, 0x80), outV5));
+    CHECK(outV5.frame.command == COMMAND_RESPONSE_ACK && sink.volume == 0x80);
 
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;

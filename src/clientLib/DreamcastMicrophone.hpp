@@ -24,6 +24,7 @@
 
 #include "DreamcastPeripheralFunction.hpp"
 #include "MicSource.hpp"
+#include "VoiceSink.hpp"
 #include "dreamcast_constants.h"
 
 #include <stdint.h>
@@ -45,14 +46,32 @@ namespace client
 //!    function code, a status word (status, gain, 0, sample count up to 240), then the
 //!    samples (16-bit little-endian, or 1 byte each in u-law).
 //!  - Subcommands 0x03 (gain), 0x04 (EXTU bit), 0x05 (volume mode): ACK.
+//!
+//! samurai-dc voice chat extension (only with a VoiceSink): lets a game send other
+//! players' voice to the headset earpiece. A real mic, or Flycast, rejects these
+//! subcommands, which is how a game tells the adapter apart. Byte layouts are given in
+//! console memory order (as a KallistiOS frame buffer holds them); see
+//! tools/kos/samurai_voice.h for the console side.
+//!  - 0x10 VOICE_INFO. Reply: data transfer of function code, then 8 bytes:
+//!    'S' 'D' 'C' 'V', version (u16 LE, 1), max samples per packet (u16 LE).
+//!    Then 4 more bytes: queue capacity (u16 LE), rates bitmask (bit 0 8 kHz,
+//!    bit 1 11.025 kHz), formats bitmask (bit 0 16-bit signed LE, bit 1 u-law).
+//!  - 0x11 VOICE_PLAY. Parameter byte: bit 0 = u-law (else 16-bit signed LE),
+//!    bit 2 = 11.025 kHz (else 8 kHz). Bytes 2-3 of the command word: sample count
+//!    (u16 LE). Then the samples. Reply: data transfer of function code, then queued
+//!    samples (u16 LE) and free space (u16 LE).
+//!  - 0x12 VOICE_VOLUME. Parameter byte: volume 0-255. Reply: ACK.
 class DreamcastMicrophone : public DreamcastPeripheralFunction
 {
 public:
     static const uint32_t MAX_SAMPLES = 240;
+    static const uint32_t MAX_VOICE_SAMPLES = 256;  //!< per VOICE_PLAY packet
+    static const uint16_t VOICE_VERSION = 1;
 
-    explicit DreamcastMicrophone(MicSource& source) :
+    explicit DreamcastMicrophone(MicSource& source, VoiceSink* voice = nullptr) :
         DreamcastPeripheralFunction(DEVICE_FN_AUDIO_INPUT),
         mSource(source),
+        mVoice(voice),
         mSampling(false),
         mEightKhz(false),
         mUlaw(false),
@@ -153,10 +172,68 @@ public:
                 out.frame.command = COMMAND_RESPONSE_ACK;
                 return true;
 
-            default:
-                out.frame.command = COMMAND_RESPONSE_UNKNOWN_COMMAND;
+            case 0x10: // VOICE_INFO (samurai-dc)
+            {
+                if (!mVoice) break;
+                const uint16_t cap = static_cast<uint16_t>(mVoice->capacity());
+                out.frame.command = COMMAND_RESPONSE_DATA_XFER;
+                out.reservePayload(4);
+                out.appendPayload(getFunctionCode());
+                out.appendPayload(0x53444356);  // "SDCV"
+                out.appendPayload(pair(VOICE_VERSION, MAX_VOICE_SAMPLES));
+                out.appendPayload((static_cast<uint32_t>(cap & 0xFF) << 24)
+                                  | (static_cast<uint32_t>(cap >> 8) << 16)
+                                  | (0x03u << 8)    // rates: 8 kHz, 11.025 kHz
+                                  | 0x03u);         // formats: 16-bit, u-law
                 return true;
+            }
+
+            case 0x11: // VOICE_PLAY (samurai-dc)
+            {
+                if (!mVoice) break;
+                const bool ulawIn = dt1 & 0x01;
+                mVoice->setRate((dt1 & 0x04) ? 11025 : 8000);
+                // Count is bytes 2-3 of the command word, little-endian
+                uint32_t count = ((w >> 8) & 0xFF) | ((w & 0xFF) << 8);
+                const uint32_t availBytes = (in.payload.size() - 2) * 4;
+                const uint32_t maxCount = ulawIn ? availBytes : availBytes / 2;
+                if (count > maxCount) count = maxCount;
+                if (count > MAX_VOICE_SAMPLES) count = MAX_VOICE_SAMPLES;
+                int16_t samples[MAX_VOICE_SAMPLES];
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    if (ulawIn)
+                    {
+                        samples[i] = ulawDecode(byteAt(in, 8 + i));
+                    }
+                    else
+                    {
+                        samples[i] = static_cast<int16_t>(byteAt(in, 8 + 2 * i)
+                                                          | (byteAt(in, 9 + 2 * i) << 8));
+                    }
+                }
+                mVoice->push(samples, count);
+                const uint32_t q = mVoice->queued();
+                const uint32_t cap = mVoice->capacity();
+                out.frame.command = COMMAND_RESPONSE_DATA_XFER;
+                out.reservePayload(2);
+                out.appendPayload(getFunctionCode());
+                out.appendPayload(pair(static_cast<uint16_t>(q), static_cast<uint16_t>(cap - q)));
+                return true;
+            }
+
+            case 0x12: // VOICE_VOLUME (samurai-dc)
+                if (!mVoice) break;
+                mVoice->setVolume(dt1);
+                out.frame.command = COMMAND_RESPONSE_ACK;
+                return true;
+
+            default:
+                break;
         }
+        // A real mic does not know this subcommand
+        out.frame.command = COMMAND_RESPONSE_UNKNOWN_COMMAND;
+        return true;
     }
 
     virtual void reset() final
@@ -185,6 +262,30 @@ public:
     inline uint16_t peak() const { return mPeak; }
 
 private:
+    //! Byte k of the packet payload in console memory order (word 0 is the function code)
+    static uint8_t byteAt(const MaplePacket& in, uint32_t k)
+    {
+        return static_cast<uint8_t>(in.payload[k / 4] >> (24 - 8 * (k % 4)));
+    }
+
+    //! Two 16-bit little-endian values, first one first in memory
+    static uint32_t pair(uint16_t a, uint16_t b)
+    {
+        return (static_cast<uint32_t>(a & 0xFF) << 24) | (static_cast<uint32_t>(a >> 8) << 16)
+               | (static_cast<uint32_t>(b & 0xFF) << 8) | static_cast<uint32_t>(b >> 8);
+    }
+
+    //! G.711 u-law decoder
+    static int16_t ulawDecode(uint8_t u)
+    {
+        u = static_cast<uint8_t>(~u);
+        const int32_t exponent = (u >> 4) & 0x07;
+        const int32_t mantissa = u & 0x0F;
+        int32_t v = ((mantissa << 3) + 0x84) << exponent;
+        v -= 0x84;
+        return static_cast<int16_t>((u & 0x80) ? -v : v);
+    }
+
     //! G.711 u-law encoder
     static uint8_t ulaw(int16_t pcm)
     {
@@ -204,6 +305,7 @@ private:
     }
 
     MicSource& mSource;
+    VoiceSink* mVoice;
     volatile bool mSampling;
     bool mEightKhz;
     bool mUlaw;

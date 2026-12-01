@@ -115,12 +115,18 @@ void Ssd1309VmuDisplay::drawStatus(const VmuStore::Status& status, const Mic& mi
     {
         mOled.setScreenText(2, 24, 1, "MC");
     }
-    // Right margin: mic level bar while the console is recording
+    // Right margin: mic level bar while the console is recording, and voice chat
+    // playback level beside it
     if (mic.sampling)
     {
         uint32_t h = (static_cast<uint32_t>(mic.peak) * 64) / 32768;
         if (h == 0) h = 1;
         mOled.clearScreenData(118, 64 - h, 6, h, false);
+    }
+    if (mic.voicePeak > 256)
+    {
+        const uint32_t h = (static_cast<uint32_t>(mic.voicePeak) * 64) / 32768;
+        mOled.clearScreenData(113, 64 - h, 3, h, false);
     }
 }
 
@@ -226,10 +232,11 @@ void Ssd1309VmuDisplay::drawDiag(const VmuStore::Status& status, const Menu& men
     mOled.setScreenText(0, 36, 1, l4.buf);
 
     Line l5;
-    l5.str("PORT ").str(portMode == 2 ? "KBD" : (portMode == 3 ? "MOUSE" : (portMode == 1 ? "PAD" : "SWAP")));
+    l5.str(portMode == 2 ? "KBD" : (portMode == 3 ? "MOUSE" : (portMode == 1 ? "PAD" : "SWAP")));
     l5.str(" MIC ");
     if (!mic.enabled) l5.str("OFF");
     else l5.dec3((static_cast<uint32_t>(mic.peak) * 100) / 32767).ch('%');
+    l5.str(" V").dec3((static_cast<uint32_t>(mic.voicePeak) * 100) / 32767);
     mOled.setScreenText(0, 45, 1, l5.buf);
 
     Line l6;

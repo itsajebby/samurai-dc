@@ -52,6 +52,7 @@ public:
         bool enabled;   //!< The microphone is in expansion slot 2
         bool sampling;  //!< The console is recording
         uint16_t peak;  //!< Recent peak level, 0-32767
+        uint16_t voicePeak; //!< Voice chat playback level, 0-32767
     };
 
     virtual ~VmuDisplay() {}

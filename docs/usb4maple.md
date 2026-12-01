@@ -11,6 +11,7 @@ for USB4MAPLE adapter hardware: an RP2040 with a USB hub, an SSD1309 OLED and a 
 | Speaker (passive buzzer) | GP6 |
 | OLED I2C SDA / SCL | GP26 / GP27 (I2C1, address 0x3C) |
 | Analog mic in (3.5 mm TRRS jack via preamp) | GP28 (ADC2) |
+| Voice chat out (to the jack's earpiece via filter + amp) | GP29 (PWM 6B) |
 
 ## VMU saves
 
@@ -117,6 +118,53 @@ level control, and its output idles at 1.25 V, inside the ADC's range):
 
 For the integrated PCB, the same circuit goes on the board: TRRS jack on the back edge,
 MAX9814 (or an equivalent bias + op-amp stage), output to GP28.
+
+## Voice chat to the headset
+
+A game can send other players' voice to the headset's earpiece through the adapter
+(game audio stays on the TV). This is a samurai-dc extension of the emulated mic, so
+expansion slot 2 must be set to mic. The console side is a single KallistiOS header,
+`tools/kos/samurai_voice.h`:
+
+```c
+maple_device_t *mic = maple_enum_type(0, MAPLE_FUNC_MICROPHONE);
+samurai_voice_info_t info;
+if (mic && samurai_voice_probe(mic, &info)) {         /* once; 100 ms max */
+    samurai_voice_set_volume(mic, 200);
+    /* each frame, with decoded network voice (8 kHz u-law here): */
+    samurai_voice_play(mic, ulaw, n, SAMURAI_VOICE_ULAW);   /* MAPLE_EAGAIN: retry next frame */
+}
+```
+
+- 8 kHz or 11.025 kHz, u-law or 16-bit, up to 256 samples per call. The adapter buffers
+  about 128 ms and drops the oldest audio if the game sends too much;
+  `samurai_voice_queued()`/`samurai_voice_free()` report its buffer for pacing.
+- A real mic or an emulator rejects the probe, so the game can fall back cleanly.
+- The protocol is documented in `src/clientLib/DreamcastMicrophone.hpp` and checked by
+  `tools/tests/mic_test.cpp`. The header compiles against KallistiOS's headers but has
+  not been built with the SH4 toolchain yet.
+- On the adapter, DMA paced by a hardware timer feeds a 10-bit PWM (about 130 kHz carrier)
+  on GP29, so audio timing does not depend on either core. The OLED shows a thin
+  playback level bar next to the mic bar.
+
+### Wiring the earpiece (RP2040-Zero)
+
+GP29 carries PWM audio idling at mid-supply. It needs a low-pass filter to remove the
+carrier, a coupling capacitor to remove the 1.65 V DC level, and a headphone amplifier
+(a GPIO cannot drive a 16-32 ohm earpiece directly):
+
+```
+GP29 --1k--+--1k--+--||-- headphone amp in --> amp out --> jack tip (L) and ring 1 (R)
+           |      |  10uF
+         33nF   33nF                                    jack ring 2 --> GND
+           |      |
+          GND    GND
+```
+
+The two RC stages roll off above about 5 kHz, which keeps voice and removes the PWM
+carrier. Any small 3.3 V headphone amplifier works (for the PCB, a ground-referenced
+driver such as the TPA6132A2 avoids output coupling capacitors). Feed both tip and ring 1
+so the voice is in both ears.
 
 ## Slot menu
 
