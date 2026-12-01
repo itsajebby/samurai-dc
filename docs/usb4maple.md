@@ -183,6 +183,15 @@ cmake --build build --target client-usb4maple
 Output: `build/src/main/Client/client-usb4maple.uf2`. Needs CMake 3.13+ and
 arm-none-eabi-gcc 13 or later.
 
+### Automatic builds
+
+Every push to `main` or `usb4maple-port` on the fork runs
+`.github/workflows/usb4maple.yml`: host tests, upstream unit tests, the firmware build and
+a free-RAM report. The `.uf2` files are attached to the run (Actions tab, open the run,
+Artifacts). Run the host tests locally with `tools/run_host_tests.sh`.
+
+GitHub disables workflows on new forks: enable them once in the fork's Actions tab.
+
 ### RAM layout note
 
 Free RAM in the current build is about 19 KB. The VMU clock no longer uses

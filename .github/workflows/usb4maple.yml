@@ -1,0 +1,59 @@
+name: samurai-dc (USB4MAPLE)
+
+# Builds the USB4MAPLE firmware and runs all tests on every push to the fork's
+# working branches and on pull requests. The .uf2 is attached to each run as an
+# artifact (Actions tab -> the run -> Artifacts).
+on:
+  push:
+    branches:
+      - main
+      - usb4maple-port
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib build-essential cmake
+
+      - name: Fetch pico-sdk and TinyUSB
+        run: |
+          git submodule update --init --depth 1 ext/pico-sdk
+          git -C ext/pico-sdk submodule update --init --depth 1 lib/tinyusb
+
+      - name: Host tests (HID parser, mic, keyboard, mouse)
+        run: ./tools/run_host_tests.sh
+
+      - name: Upstream unit tests
+        run: ./run_tests.sh
+
+      - name: Build firmware
+        run: |
+          cmake -S . -B build -DPICO_BOARD=pico -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/usr/bin/arm-none-eabi-gcc \
+            -DCMAKE_CXX_COMPILER=/usr/bin/arm-none-eabi-g++ \
+            -DDREAMCAST_CONTROLLER_USB_PICO_TEST=FALSE
+          cmake --build build --target client-usb4maple client-with-usb-host -j 4
+
+      - name: Report free RAM
+        run: |
+          END=$(grep -E '^\s+0x\S+\s+__end__ ' build/src/main/Client/client-usb4maple.elf.map | awk '{print $1}')
+          echo "Free RAM for heap: $(( 0x20040000 - END )) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect firmware
+        run: |
+          mkdir -p out
+          cp build/src/main/Client/client-usb4maple.uf2 "out/samurai-dc-usb4maple-${GITHUB_SHA::7}.uf2"
+          cp build/src/main/Client/client-with-usb-host.uf2 "out/dreampicoport-client-${GITHUB_SHA::7}.uf2"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: samurai-dc-firmware
+          path: out/*.uf2
