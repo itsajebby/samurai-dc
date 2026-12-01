@@ -41,6 +41,7 @@ enum class PadType : uint8_t
 {
     NONE = 0,
     X360,   //!< Xbox 360 wired protocol (class FF, subclass 5D, protocol 01)
+    X360W,  //!< Xbox 360 wireless receiver, one interface per pad (FF, 5D, 81)
     XONE    //!< Xbox One / Series GIP protocol (class FF, subclass 47, protocol D0)
 };
 
@@ -59,9 +60,13 @@ struct Pad
     uint8_t lastRumble;
     uint64_t lastRumbleUs;
     bool guide;         //!< Xbox One guide button (comes in its own message)
+    bool present;       //!< wireless: a pad is linked to this receiver slot
+    bool ledPending;    //!< wireless: light the player LED once linked
+    uint16_t vid;
+    uint16_t pid;
 };
 
-const uint8_t MAX_PADS = 2;
+const uint8_t MAX_PADS = 4;    // a wireless receiver has four pad slots
 Pad gPads[MAX_PADS] = {};
 
 CFG_TUH_MEM_SECTION struct
@@ -169,10 +174,11 @@ void sendNeutral()
     }
 }
 
-__in_flash("usbhost") void parseX360(const uint8_t* b, uint32_t len)
+__in_flash("usbhost") void parseX360(const uint8_t* b, uint32_t len, bool wireless = false)
 {
-    // 20-byte report: 00 14, buttons (2 bytes), LT, RT, LX, LY, RX, RY (int16 LE)
-    if (len < 14 || b[0] != 0x00 || b[1] < 0x14 || !gHost)
+    // 20-byte report: 00 14, buttons (2 bytes), LT, RT, LX, LY, RX, RY (int16 LE). The
+    // wireless receiver carries the same layout (its length byte differs).
+    if (len < 14 || !gHost || (!wireless && (b[0] != 0x00 || b[1] < 0x14)))
     {
         return;
     }
@@ -197,6 +203,37 @@ __in_flash("usbhost") void parseX360(const uint8_t* b, uint32_t len)
     c.rx = axis(le16(&b[10]));
     c.ry = axisInv(le16(&b[12]));
     gHost->setControls(c);
+}
+
+//! Wireless receiver packet (as Linux's xpad handles it): byte 0 bit 3 = presence change
+//! (byte 1 bit 7 = pad linked); byte 1 == 1 = input, a wired-style report from byte 4
+__in_flash("usbhost") void parseX360W(Pad* p, const uint8_t* b, uint32_t len)
+{
+    if (len < 2)
+    {
+        return;
+    }
+    if (b[0] & 0x08)
+    {
+        const bool present = b[1] & 0x80;
+        if (present && !p->present)
+        {
+            p->present = true;
+            p->ledPending = true;
+            usb_input_connected(UsbInputKind::GAMEPAD, p->vid, p->pid, "X360W");
+        }
+        else if (!present && p->present)
+        {
+            p->present = false;
+            usb_input_disconnected(UsbInputKind::GAMEPAD);
+            sendNeutral();
+        }
+        return;
+    }
+    if (b[1] == 0x01 && len >= 4 + 14 && p->present)
+    {
+        parseX360(b + 4, len - 4, true);
+    }
 }
 
 __in_flash("usbhost") void parseXone(Pad* p, const uint8_t* b, uint32_t len)
@@ -265,6 +302,10 @@ __in_flash("usbhost") bool xinput_open(uint8_t rhport, uint8_t daddr, tusb_desc_
     if (itf->bInterfaceSubClass == 0x5D && itf->bInterfaceProtocol == 0x01)
     {
         type = PadType::X360;
+    }
+    else if (itf->bInterfaceSubClass == 0x5D && itf->bInterfaceProtocol == 0x81)
+    {
+        type = PadType::X360W;
     }
     else if (itf->bInterfaceSubClass == 0x47 && itf->bInterfaceProtocol == 0xD0
              && itf->bInterfaceNumber == 0 && itf->bNumEndpoints >= 2)
@@ -342,8 +383,14 @@ bool xinput_set_config(uint8_t daddr, uint8_t itf_num)
     {
         uint16_t vid = 0, pid = 0;
         tuh_vid_pid_get(daddr, &vid, &pid);
-        usb_input_connected(UsbInputKind::GAMEPAD, vid, pid,
-                            p->type == PadType::XONE ? "XONE" : "X360");
+        p->vid = vid;
+        p->pid = pid;
+        if (p->type != PadType::X360W)
+        {
+            // Wireless pads count as connected once they link (see parseX360W)
+            usb_input_connected(UsbInputKind::GAMEPAD, vid, pid,
+                                p->type == PadType::XONE ? "XONE" : "X360");
+        }
         armIn(p);
     }
     usbh_driver_set_config_complete(daddr, itf_num);
@@ -366,6 +413,10 @@ bool xinput_xfer_cb(uint8_t daddr, uint8_t ep_addr, xfer_result_t result, uint32
             {
                 parseX360(b, xferred_bytes);
             }
+            else if (p->type == PadType::X360W)
+            {
+                parseX360W(p, b, xferred_bytes);
+            }
             else
             {
                 parseXone(p, b, xferred_bytes);
@@ -385,9 +436,13 @@ void xinput_close(uint8_t daddr)
     Pad* p = findPad(daddr);
     if (p)
     {
+        const bool counted = (p->type != PadType::X360W) || p->present;
         p->type = PadType::NONE;
-        usb_input_disconnected(UsbInputKind::GAMEPAD);
-        sendNeutral();
+        if (counted)
+        {
+            usb_input_disconnected(UsbInputKind::GAMEPAD);
+            sendNeutral();
+        }
     }
 }
 
@@ -453,6 +508,12 @@ __in_flash("usbhost") void xinput_task(uint64_t nowUs)
                     if (sendOut(p, sInit, sizeof(sInit))) { ++p->gipSeq; p->started = true; }
                 }
             }
+            else if (p->type == PadType::X360W)
+            {
+                // Ask the receiver whether a pad is linked to this slot
+                const uint8_t inquiry[12] = {0x08, 0x00, 0x0F, 0xC0};
+                p->started = sendOut(p, inquiry, sizeof(inquiry));
+            }
             else
             {
                 // Light player 1
@@ -460,6 +521,21 @@ __in_flash("usbhost") void xinput_task(uint64_t nowUs)
                 p->started = sendOut(p, led, sizeof(led));
             }
             continue;
+        }
+
+        if (p->type == PadType::X360W)
+        {
+            if (!p->present)
+            {
+                continue;
+            }
+            if (p->ledPending)
+            {
+                // Player 1 LED on
+                const uint8_t led[12] = {0x00, 0x00, 0x08, 0x46};
+                if (sendOut(p, led, sizeof(led))) p->ledPending = false;
+                continue;
+            }
         }
 
         const uint8_t level = gRumble ? gRumble->level(nowUs) : 0;
@@ -474,6 +550,11 @@ __in_flash("usbhost") void xinput_task(uint64_t nowUs)
                                           pct, pct, 0xFF, 0x00, 0x00};
                 sent = sendOut(p, rumble, sizeof(rumble));
                 if (sent) ++p->gipSeq;
+            }
+            else if (p->type == PadType::X360W)
+            {
+                const uint8_t rumble[12] = {0x00, 0x01, 0x0F, 0xC0, 0x00, level, level};
+                sent = sendOut(p, rumble, sizeof(rumble));
             }
             else
             {

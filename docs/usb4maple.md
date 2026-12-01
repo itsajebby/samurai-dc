@@ -34,11 +34,15 @@ Plug the controller into the hub's controller port (any port works).
 | Controller | Notes |
 |---|---|
 | Wired Xbox 360 and XInput pads | Most third-party "XInput" pads and 8BitDo pads in X mode. Rumble works. |
+| Xbox 360 wireless receiver | Up to four pads link to it; all drive the one Dreamcast port. Rumble works. |
 | Wired Xbox One / Series pads | Rumble works. |
+| Switch Pro controller (wired) | Also 8BitDo pads in Switch mode. Positional buttons (Nintendo B = Dreamcast A). No rumble. |
+| DualSense / DualSense Edge (wired) | Rumble works. |
 | DualShock 4 | DreamPicoPort's original support. Rumble works. |
 | Generic USB HID gamepads and joysticks | Read from the pad's own HID descriptor. No rumble. |
 
-Wireless receivers and Switch Pro controllers are not supported yet.
+The Switch Pro, DualSense and wireless receiver report layouts follow Linux's
+hid-nintendo, hid-playstation and xpad drivers and have not been tried on hardware yet.
 
 ### Keyboard and mouse
 
@@ -73,6 +77,10 @@ Mapping to the Dreamcast controller:
 | L / R triggers | LT / RT | Z / Rz axes, or buttons 7 / 8 |
 | Analog stick, D-pad | left stick, D-pad | X / Y, hat switch |
 | Slot menu (hold) | Back (View) or Guide | button 9 or 13 |
+
+Switch Pro: B/A/Y/X are Dreamcast A/B/X/Y by position, L/R are Z/C, ZL/ZR are the
+triggers, + is Start, and - or Home opens the menu. DualSense matches the DualShock 4:
+PS or touchpad is Start, Options (or Create) opens the menu.
 
 The generic order is the PlayStation-style layout most DirectInput pads use. A pad whose
 buttons land in the wrong places gets an entry in the `OVERRIDES` table in

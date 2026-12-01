@@ -42,6 +42,7 @@
 #include "HidGamepad.hpp"
 #include "xinput_host.hpp"
 #include "InputHosts.hpp"
+#include "special_pads.hpp"
 
 static GamepadHost* pGamepadHost = nullptr;
 
@@ -268,6 +269,7 @@ void set_gamepad_host(GamepadHost* ctrlr)
 {
   pGamepadHost = ctrlr;
   xinput_set_targets(ctrlr, &usb_rumble);
+  special_pads_set_targets(ctrlr, &usb_rumble);
 }
 
 //
@@ -414,6 +416,7 @@ void hid_app_task(uint64_t timeUs)
 {
   ds4_vibration_client.task(timeUs);
   xinput_task(timeUs);
+  special_pads_task(timeUs);
 }
 
 //--------------------------------------------------------------------+
@@ -448,6 +451,12 @@ __in_flash("usbhost") void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, 
         break;
       }
     }
+    return;
+  }
+
+  // Switch Pro, DualSense: their own handling
+  if (special_pad_mount(dev_addr, instance, vid, pid))
+  {
     return;
   }
 
@@ -486,6 +495,10 @@ __in_flash("usbhost") void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, 
 // Invoked when device with hid interface is un-mounted
 __in_flash("usbhost") void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
 {
+  if (special_pad_umount(dev_addr, instance))
+  {
+    return;
+  }
   if (ds4_vibration_client.isDevice(dev_addr, instance))
   {
     ds4_vibration_client.unmount();
@@ -596,7 +609,11 @@ __in_flash("usbhost") void process_sony_ds4(uint8_t const* report, uint16_t len)
 __in_flash("usbhost") void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len)
 {
   BootDevice* boot = find_boot(dev_addr, instance);
-  if (boot != nullptr)
+  if (special_pad_report(dev_addr, instance, report, len))
+  {
+    // handled
+  }
+  else if (boot != nullptr)
   {
     if (boot->kind == UsbInputKind::KEYBOARD && len >= 8 && pKeyboardHost != nullptr)
     {
