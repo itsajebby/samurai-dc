@@ -46,8 +46,11 @@ class DreamcastMouse : public DreamcastPeripheralFunction, public MouseHost
 public:
     DreamcastMouse() :
         DreamcastPeripheralFunction(DEVICE_FN_MOUSE),
-        mDx(0), mDy(0), mWheel(0), mButtons(0)
+        mDx(0), mDy(0), mWheel(0), mButtons(0), mWheelInvert(false)
     {}
+
+    //! Reverses the wheel direction (settings file)
+    inline void setWheelInvert(bool invert) { mWheelInvert = invert; }
 
     //! MouseHost (USB core)
     virtual void addMotion(uint8_t buttons, int16_t dx, int16_t dy, int8_t wheel) final
@@ -78,7 +81,8 @@ public:
         const uint16_t y = axis(mDy.exchange(0));
         // HID wheel is up-positive. The Dreamcast's sign is unconfirmed: this sends
         // scroll-down as positive; flip it here if scrolling comes out inverted.
-        const uint16_t w = axis(-mWheel.exchange(0));
+        const int32_t wheel = mWheel.exchange(0);
+        const uint16_t w = axis(mWheelInvert ? wheel : -wheel);
         const uint16_t z = 0x200;
 
         out.frame.command = COMMAND_RESPONSE_DATA_XFER;
@@ -125,6 +129,7 @@ private:
     std::atomic<int32_t> mDy;
     std::atomic<int32_t> mWheel;
     std::atomic<uint8_t> mButtons;
+    volatile bool mWheelInvert;
 };
 
 } // namespace client

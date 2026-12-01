@@ -44,6 +44,7 @@ add_library(usb4maple-flashcode OBJECT
   "${CMAKE_CURRENT_SOURCE_DIR}/Ssd1309.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Ssd1309VmuDisplay.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/msc_disk.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Settings.cpp"
   "${FATFS_DIR}/ff.c"
   "${FATFS_DIR}/ffunicode.c")
 target_compile_options(usb4maple-flashcode PRIVATE -Os -fno-function-sections)

@@ -34,7 +34,8 @@ AdcMicSource::AdcMicSource(uint32_t gpio) :
     mDma(-1),
     mRunning(false),
     mReadIdx(0),
-    mDc(2048 << 16)
+    mDc(2048 << 16),
+    mExtraGain(100)
 {}
 
 uint32_t AdcMicSource::writeIndex() const
@@ -105,7 +106,7 @@ uint32_t AdcMicSource::read(int16_t* out, uint32_t maxSamples, uint8_t gain)
     }
     const uint32_t n = (avail < maxSamples) ? avail : maxSamples;
     // Console gain 0-31, 15 = unity: multiplier (gain + 1) / 16
-    const int32_t mult = static_cast<int32_t>(gain) + 1;
+    const int32_t mult = (static_cast<int32_t>(gain) + 1) * mExtraGain;
     for (uint32_t i = 0; i < n; ++i)
     {
         const int32_t raw = gRing[mReadIdx] & 0x0FFF;
@@ -113,7 +114,7 @@ uint32_t AdcMicSource::read(int16_t* out, uint32_t maxSamples, uint8_t gain)
         // High-pass: track the DC level (time constant about 1000 samples)
         mDc += ((raw << 16) - mDc) >> 10;
         const int32_t centred = (raw << 4) - (mDc >> 12);   // 12-bit to 16-bit scale
-        int32_t v = (centred * mult) / 16;
+        int32_t v = (centred * mult) / (16 * 100);
         if (v > 32767) v = 32767;
         if (v < -32768) v = -32768;
         out[i] = static_cast<int16_t>(v);

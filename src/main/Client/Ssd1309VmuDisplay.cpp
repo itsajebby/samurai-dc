@@ -43,7 +43,11 @@ void Ssd1309VmuDisplay::draw(const uint32_t* frame, const VmuStore::Status& stat
                              const Mic& mic, uint8_t portMode)
 {
     mOled.clearScreen();
-    if (menu.open)
+    if (menu.open && menu.diag)
+    {
+        drawDiag(status, menu, mic, portMode);
+    }
+    else if (menu.open)
     {
         drawMenu(status, menu);
     }
@@ -128,12 +132,108 @@ void Ssd1309VmuDisplay::drawMenu(const VmuStore::Status& status, const Menu& men
     mOled.setScreenText(57, 13, 3, s);
     mOled.setScreenText(30, 16, 2, "<");
     mOled.setScreenText(88, 16, 2, ">");
-    mOled.setScreenText(19, 42, 1, menu.mic ? "SLOT 2: MIC   " : "SLOT 2: RUMBLE");
-    mOled.setScreenText(19, 54, 1, "RELEASE TO APPLY");
+    mOled.setScreenText(19, 44, 1, menu.mic ? "SLOT 2: MIC   " : "SLOT 2: RUMBLE");
+    mOled.setScreenText(4, 55, 1, "A:INFO RELEASE:APPLY");
     // Diagnostic: lowest free heap seen, in 100-byte units ("M93" = 9.3 KB)
     uint32_t k = menu.freeHeapLowest / 100;
     if (k > 999) k = 999;
     char m[5] = {'M', static_cast<char>('0' + (k / 100) % 10), static_cast<char>('0' + (k / 10) % 10),
                  static_cast<char>('0' + k % 10), 0};
     mOled.setScreenText(104, 28, 1, m);
+}
+
+namespace
+{
+//! Tiny text builder (no printf in this build)
+struct Line
+{
+    char buf[22];
+    uint8_t n = 0;
+    Line() { buf[0] = 0; }
+    Line& str(const char* s) { while (*s && n < 21) buf[n++] = *s++; buf[n] = 0; return *this; }
+    Line& ch(char c) { if (n < 21) { buf[n++] = c; buf[n] = 0; } return *this; }
+    Line& hex4(uint16_t v)
+    {
+        static const char* d = "0123456789ABCDEF";
+        for (int s = 12; s >= 0; s -= 4) ch(d[(v >> s) & 0xF]);
+        return *this;
+    }
+    Line& dec3(uint32_t v)
+    {
+        if (v > 999) v = 999;
+        ch(static_cast<char>('0' + v / 100)).ch(static_cast<char>('0' + (v / 10) % 10)).ch(static_cast<char>('0' + v % 10));
+        return *this;
+    }
+};
+
+const char* hatName(GamepadHost::Hat h)
+{
+    using Hat = GamepadHost::Hat;
+    switch (h)
+    {
+        case Hat::UP: return "U";
+        case Hat::UP_RIGHT: return "UR";
+        case Hat::RIGHT: return "R";
+        case Hat::DOWN_RIGHT: return "DR";
+        case Hat::DOWN: return "D";
+        case Hat::DOWN_LEFT: return "DL";
+        case Hat::LEFT: return "L";
+        case Hat::UP_LEFT: return "UL";
+        default: return "-";
+    }
+}
+} // namespace
+
+void Ssd1309VmuDisplay::drawDiag(const VmuStore::Status& status, const Menu& menu, const Mic& mic,
+                                 uint8_t portMode)
+{
+    const GamepadHost::Controls& c = menu.controls;
+
+    // Device: driver type and USB vendor:product ID
+    Line l0;
+    if (menu.input.kind == UsbInputKind::NONE)
+    {
+        l0.str("NO USB INPUT");
+    }
+    else
+    {
+        l0.str(menu.input.type).ch(' ').hex4(menu.input.vid).ch(':').hex4(menu.input.pid);
+    }
+    mOled.setScreenText(0, 0, 1, l0.buf);
+
+    // Buttons as the Dreamcast sees them; '-' when not pressed
+    Line l1;
+    l1.ch(c.south ? 'A' : '-').ch(c.east ? 'B' : '-').ch(c.west ? 'X' : '-').ch(c.north ? 'Y' : '-')
+      .ch(' ').ch(c.r1 ? 'C' : '-').ch(c.l1 ? 'Z' : '-').ch(c.l3 ? 'D' : '-')
+      .ch(' ').ch(c.start ? 'S' : '-').ch(c.menu ? 'M' : '-').ch(c.r3 ? '3' : '-')
+      .str(" HAT ").str(hatName(c.hat));
+    mOled.setScreenText(0, 9, 1, l1.buf);
+
+    Line l2;
+    l2.str("L").dec3(c.l2).str(" R").dec3(c.r2).str(" LS").dec3(c.lx).ch(',').dec3(c.ly);
+    mOled.setScreenText(0, 18, 1, l2.buf);
+
+    Line l3;
+    l3.str("RS").dec3(c.rx).ch(',').dec3(c.ry);
+    mOled.setScreenText(0, 27, 1, l3.buf);
+
+    Line l4;
+    l4.str("DRIVE ");
+    if (status.driveError) l4.str("ERROR");
+    else if (status.source == VmuStore::Source::USB) l4.str("SLOT ").ch(static_cast<char>('0' + status.slot));
+    else l4.str("NONE (INTERNAL)");
+    if (status.busy) l4.str(" *");
+    mOled.setScreenText(0, 36, 1, l4.buf);
+
+    Line l5;
+    l5.str("PORT ").str(portMode == 2 ? "KBD" : (portMode == 3 ? "MOUSE" : (portMode == 1 ? "PAD" : "SWAP")));
+    l5.str(" MIC ");
+    if (!mic.enabled) l5.str("OFF");
+    else l5.dec3((static_cast<uint32_t>(mic.peak) * 100) / 32767).ch('%');
+    mOled.setScreenText(0, 45, 1, l5.buf);
+
+    Line l6;
+    const uint32_t tenths = menu.freeHeapLowest / 100;
+    l6.str("RAM ").dec3(tenths / 10).ch('.').ch(static_cast<char>('0' + tenths % 10)).str("K A:BACK");
+    mOled.setScreenText(0, 55, 1, l6.buf);
 }

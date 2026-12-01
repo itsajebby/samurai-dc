@@ -120,8 +120,43 @@ shows the menu and the console sees a neutral controller.
 - D-pad up/down: expansion slot 2, rumble pack or mic
 - Release the button to apply
 
+- A: diagnostics page (A again to go back)
+
+The diagnostics page shows, live:
+
+```
+X360 045E:028E          driver and USB vendor:product ID of the last pad plugged in
+A--- C-- S-- HAT -      buttons as the Dreamcast sees them (A B X Y, C Z D, Start Menu R3)
+L000 R000 LS128,128     analog triggers and left stick
+RS128,128               right stick
+DRIVE SLOT 1            flash drive / VMU slot ("*" while saving)
+PORT PAD MIC 012%       what the port is, mic level
+RAM 17.6K A:BACK        lowest free RAM seen
+```
+
+A photo of this page is the quickest way to report a controller or drive problem.
+
 `M93` at the right of the menu is a diagnostic: the lowest free RAM seen since power-up,
 in hundreds of bytes (9.3 KB). If it ever gets near `M00`, report it.
+
+## Settings file
+
+`SAMURAI/CONFIG.TXT` on the flash drive. It is created with comments and defaults the
+first time a drive is used; edit it on a computer. Changes apply when the drive is next
+plugged in or the adapter boots.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `oled_flip` | 1 | Undo the console's upside-down VMU picture (0 to show it as sent) |
+| `swap_gap_ms` | 1500 | How long the port or a slot stays empty when its device changes (500-5000) |
+| `mouse_wheel_invert` | 0 | Reverse the mouse wheel |
+| `rumble_percent` | 100 | Rumble strength for USB pads (0-100) |
+| `mic_gain_percent` | 100 | Extra mic gain on top of the game's (25-400) |
+| `hidmap` | none | Button order for a generic pad: `hidmap=VID:PID,SOUTH,EAST,...` (up to 4 lines) |
+
+`hidmap` lists what HID buttons 1, 2, 3 ... do, using `WEST SOUTH EAST NORTH L1 R1 L2 R2
+MENU START L3 R3 NONE` (Dreamcast A = SOUTH, B = EAST, X = WEST, Y = NORTH, C = R1,
+Z = L1). The diagnostics page shows the pad's VID:PID and which button lights up what.
 
 ## OLED
 

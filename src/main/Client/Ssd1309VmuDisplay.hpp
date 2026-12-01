@@ -37,14 +37,16 @@ public:
     virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
                       const Mic& mic, uint8_t portMode) final;
     virtual void task() final;
+    inline void setRotate180(bool rotate) { mRotate180 = rotate; }
 
 private:
     void drawVmu(const uint32_t* frame);
     void drawStatus(const VmuStore::Status& status, const Mic& mic);
     void drawMenu(const VmuStore::Status& status, const Menu& menu);
+    void drawDiag(const VmuStore::Status& status, const Menu& menu, const Mic& mic, uint8_t portMode);
 
     I2cDriver mI2c;
     Ssd1309 mOled;
-    const bool mRotate180;
+    bool mRotate180;
     uint8_t mPage[96];    //!< one 8-pixel-high band of the 2x VMU picture
 };

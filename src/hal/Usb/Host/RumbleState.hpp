@@ -33,7 +33,10 @@
 class RumbleState : public VibrationObserver
 {
 public:
-    RumbleState() : mSeq(0), mStartUs(0), mDurationUs(0), mIntensity(0), mInclination(0) {}
+    RumbleState() : mSeq(0), mStartUs(0), mDurationUs(0), mIntensity(0), mInclination(0), mScale(100) {}
+
+    //! Overall strength, 0-100 %
+    void setScale(uint8_t percent) { mScale = (percent > 100) ? 100 : percent; }
 
     virtual void vibrate(float frequency, float intensity, int8_t inclination, float duration) final
     {
@@ -50,8 +53,14 @@ public:
         mSeq = mSeq + 1;    // even: done
     }
 
-    //! @returns motor level 0-255 at time nowUs
+    //! @returns motor level 0-255 at time nowUs, with the strength setting applied
     uint8_t level(uint64_t nowUs) const
+    {
+        return static_cast<uint8_t>((static_cast<uint32_t>(rawLevel(nowUs)) * mScale) / 100);
+    }
+
+    //! @returns motor level 0-255 at time nowUs, as the console asked
+    uint8_t rawLevel(uint64_t nowUs) const
     {
         uint32_t s1, s2;
         uint64_t start;
@@ -101,4 +110,5 @@ private:
     volatile uint32_t mDurationUs;
     volatile uint8_t mIntensity;
     volatile int8_t mInclination;
+    volatile uint8_t mScale;
 };

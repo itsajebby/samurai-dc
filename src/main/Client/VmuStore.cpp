@@ -27,6 +27,7 @@
 // write() and markDirty() are called by the Maple side on core 0 and stay in RAM.
 #include "VmuStore.hpp"
 #include "msc_disk.hpp"
+#include "Settings.hpp"
 
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
@@ -359,7 +360,12 @@ __in_flash("vmustore") bool VmuStore::mountDrive()
         return false;
     }
     FRESULT r = f_mkdir(DIR_PATH);
-    return r == FR_OK || r == FR_EXIST;
+    if (r != FR_OK && r != FR_EXIST)
+    {
+        return false;
+    }
+    settings_load_from_drive();
+    return true;
 }
 
 __in_flash("vmustore") uint8_t VmuStore::loadSlotNumber()

@@ -75,6 +75,7 @@
 #include "DreamcastKeyboard.hpp"
 #include "DreamcastMouse.hpp"
 #include "InputHosts.hpp"
+#include "Settings.hpp"
 
 #include <memory>
 #include <algorithm>
@@ -92,8 +93,12 @@ static uint32_t freeHeap()
 
 static const uint8_t VMU_ADDR = 0x01;
 static const uint8_t SLOT2_ADDR = 0x02;
-// How long an expansion slot stays empty when its device changes, so the console notices
-static const uint64_t SWAP_GAP_US = 1500000;
+// How long an expansion slot or the port stays empty when its device changes, so the
+// console notices (settings file: swap_gap_ms)
+static inline uint64_t swapGapUs()
+{
+    return static_cast<uint64_t>(gSettings.swapGapMs) * 1000;
+}
 
 PassiveBuzzer buzzer(CLIENT_BUZZER_PIN, 2, CPU_FREQ_KHZ * 1000, 1000000.0);
 
@@ -107,6 +112,8 @@ static client::DreamcastStorage* gStorage = nullptr;
 static std::shared_ptr<VmuStore> gStore;
 static SlotMenu* gMenu = nullptr;
 static client::DreamcastMicrophone* gMic = nullptr;
+static AdcMicSource* gMicSource = nullptr;
+static client::DreamcastMouse* gMouse = nullptr;
 static volatile bool gMicAttached = false;
 
 //! What the controller port presents itself as (the most recently plugged USB device)
@@ -189,8 +196,15 @@ void core1()
             if (f < heapLowest) heapLowest = f;
             lastHeapCheck = now;
         }
+        // Settings from the drive's CONFIG.TXT
+        display.setRotate180(gSettings.oledFlip);
+        usb_set_rumble_scale(gSettings.rumblePercent);
+        gMicSource->setExtraGain(gSettings.micGainPercent);
+        gMouse->setWheelInvert(gSettings.mouseWheelInvert);
+
         VmuDisplay::Menu menu = {gMenu->isOpen(), gMenu->pendingSlot(), gMenu->pendingMic(),
-                                 heapLowest};
+                                 heapLowest, gMenu->diagOpen(), usb_last_input_info(),
+                                 gMenu->rawControls()};
         VmuDisplay::Mic mic = {gMicAttached, gMicAttached && gMic->isSampling(),
                                gMicAttached ? gMic->peak() : static_cast<uint16_t>(0)};
         const bool attached = gStore->wantAttached() && gPortMode == PortMode::CONTROLLER;
@@ -199,9 +213,13 @@ void core1()
                              | (menu.open << 11) | (menu.slot << 12) | (menu.mic << 16)
                              | (mic.enabled << 17) | (mic.sampling << 18)
                              | (static_cast<uint32_t>(mic.peak >> 11) << 19)
-                             | (static_cast<uint32_t>(gPortMode) << 24);
+                             | (static_cast<uint32_t>(gPortMode) << 24)
+                             | (static_cast<uint32_t>(menu.diag) << 26)
+                             | (static_cast<uint32_t>(gSettings.oledFlip) << 27);
+        // The diagnostics page shows live input, so it redraws continuously
+        const bool live = menu.diag;
         // Redraw on any change, at most 30 times a second
-        if ((gVmuFrameNew || sig != lastSig) && now - lastDraw > 33000)
+        if ((gVmuFrameNew || live || sig != lastSig) && now - lastDraw > 33000)
         {
             uint32_t frame[48] = {};
             critical_section_enter_blocking(&gVmuFrameLock);
@@ -298,6 +316,7 @@ void core0()
     // Alternative for expansion slot 2 (address 0x02): microphone on the TRRS jack. The
     // menu switches slot 2 between the rumble pack and the mic.
     static AdcMicSource micSource(CLIENT_MIC_ADC_PIN);
+    gMicSource = &micSource;
     std::shared_ptr<client::DreamcastMicrophone> dreamcastMic =
         std::make_shared<client::DreamcastMicrophone>(micSource);
     gMic = dreamcastMic.get();
@@ -332,6 +351,7 @@ void core0()
     std::shared_ptr<client::DreamcastMouse> dreamcastMouse =
         std::make_shared<client::DreamcastMouse>();
     mousePeripheral.addFunction(dreamcastMouse);
+    gMouse = dreamcastMouse.get();
     set_mouse_host(dreamcastMouse.get());
 
     multicore_launch_core1(core1);
@@ -361,7 +381,7 @@ void core0()
             gMicAttached = false;
             slot2EmptySince = now;
         }
-        else if (!slot2Attached && (slot2EmptySince == 0 || now - slot2EmptySince > SWAP_GAP_US))
+        else if (!slot2Attached && (slot2EmptySince == 0 || now - slot2EmptySince > swapGapUs()))
         {
             mainPeripheral.addSubPeripheral(wantMic ? mic : rumble);
             slot2Attached = true;
@@ -404,7 +424,7 @@ void core0()
         else if (activeMode == PortMode::NONE)
         {
             nextMode = wanted;
-            if (now - portEmptySince > SWAP_GAP_US)
+            if (now - portEmptySince > swapGapUs())
             {
                 activeMode = nextMode;
             }

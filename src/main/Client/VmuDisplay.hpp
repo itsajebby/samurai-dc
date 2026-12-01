@@ -23,6 +23,8 @@
 #pragma once
 
 #include "VmuStore.hpp"
+#include "GamepadHost.hpp"
+#include "InputHosts.hpp"
 #include <stdint.h>
 
 //! A screen that shows the VMU picture plus slot status and the slot menu. Each panel type
@@ -40,6 +42,9 @@ public:
         uint8_t slot;   //!< Slot being picked
         bool mic;       //!< Expansion slot 2: microphone (true) or rumble pack
         uint32_t freeHeapLowest;    //!< Lowest free heap seen, bytes (diagnostic)
+        bool diag;                  //!< Show the diagnostics page
+        UsbInputInfo input;         //!< Last connected USB input device
+        GamepadHost::Controls controls; //!< Live pad state, before the menu blanks it
     };
 
     struct Mic

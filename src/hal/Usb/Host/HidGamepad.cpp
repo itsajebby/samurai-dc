@@ -59,6 +59,16 @@ const Override OVERRIDES[] = {
     {0x0000, 0x0000, {}},
 };
 
+// Maps from the settings file
+HidButtonMap gRuntimeMaps[HidGamepad::MAX_RUNTIME_MAPS] = {};
+volatile uint8_t gRuntimeMapCount = 0;
+volatile uint32_t gRuntimeMapVersion = 1;
+
+const char* const BUTTON_NAMES[] = {
+    "NONE", "WEST", "SOUTH", "EAST", "NORTH", "L1", "R1", "L2", "R2",
+    "MENU", "START", "L3", "R3"
+};
+
 // HID item tags
 const uint8_t MAIN_INPUT = 0x8, MAIN_COLLECTION = 0xA, MAIN_END_COLLECTION = 0xC;
 const uint8_t GLOBAL_USAGE_PAGE = 0x0, GLOBAL_LMIN = 0x1, GLOBAL_LMAX = 0x2,
@@ -86,6 +96,9 @@ HidGamepad::HidGamepad() :
     mUsesReportIds(false),
     mGamepadReportId(0),
     mButtonMap{},
+    mMapVersion(0),
+    mVid(0),
+    mPid(0),
     mHasRx(false), mHasRy(false), mHasZ(false), mHasRz(false),
     mZCentred(false), mRzCentred(false)
 {}
@@ -145,14 +158,10 @@ __in_flash("hidgamepad") bool HidGamepad::parse(const uint8_t* desc, uint16_t le
     mUsesReportIds = false;
     mHasRx = mHasRy = mHasZ = mHasRz = false;
     mZCentred = mRzCentred = false;
-    memcpy(mButtonMap, DEFAULT_MAP, sizeof(mButtonMap));
-    for (const Override& o : OVERRIDES)
-    {
-        if (o.vid != 0 && o.vid == vid && o.pid == pid)
-        {
-            memcpy(mButtonMap, o.map, sizeof(mButtonMap));
-        }
-    }
+    mVid = vid;
+    mPid = pid;
+    mMapVersion = 0;
+    applyMaps();
 
     Globals g = {};
     Globals stack[4];
@@ -300,6 +309,107 @@ __in_flash("hidgamepad") bool HidGamepad::parse(const uint8_t* desc, uint16_t le
     return mNumFields > 0;
 }
 
+__in_flash("hidgamepad") void HidGamepad::applyMaps() const
+{
+    // Built-in table first, then the settings file (which wins)
+    memcpy(mButtonMap, DEFAULT_MAP, sizeof(mButtonMap));
+    for (const Override& o : OVERRIDES)
+    {
+        if (o.vid != 0 && o.vid == mVid && o.pid == mPid)
+        {
+            memcpy(mButtonMap, o.map, sizeof(mButtonMap));
+        }
+    }
+    const uint8_t n = gRuntimeMapCount;
+    for (uint8_t i = 0; i < n; ++i)
+    {
+        if (gRuntimeMaps[i].vid == mVid && gRuntimeMaps[i].pid == mPid)
+        {
+            memcpy(mButtonMap, gRuntimeMaps[i].map, sizeof(mButtonMap));
+        }
+    }
+    mMapVersion = gRuntimeMapVersion;
+}
+
+__in_flash("hidgamepad") void HidGamepad::setRuntimeMaps(const HidButtonMap* maps, uint8_t count)
+{
+    if (count > MAX_RUNTIME_MAPS) count = MAX_RUNTIME_MAPS;
+    gRuntimeMapCount = 0;
+    if (count > 0)
+    {
+        memcpy(gRuntimeMaps, maps, count * sizeof(HidButtonMap));
+    }
+    gRuntimeMapCount = count;
+    gRuntimeMapVersion = gRuntimeMapVersion + 1;
+}
+
+__in_flash("hidgamepad") static int hexValue(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+__in_flash("hidgamepad") bool HidGamepad::parseMap(const char* text, HidButtonMap& out)
+{
+    memset(&out, 0, sizeof(out));
+    const char* p = text;
+    while (*p == ' ') ++p;
+    uint32_t ids[2] = {0, 0};
+    for (int part = 0; part < 2; ++part)
+    {
+        int digits = 0;
+        int v;
+        while ((v = hexValue(*p)) >= 0)
+        {
+            ids[part] = (ids[part] << 4) | static_cast<uint32_t>(v);
+            ++p;
+            ++digits;
+        }
+        if (digits == 0 || digits > 4) return false;
+        if (part == 0)
+        {
+            if (*p != ':') return false;
+            ++p;
+        }
+    }
+    out.vid = static_cast<uint16_t>(ids[0]);
+    out.pid = static_cast<uint16_t>(ids[1]);
+
+    uint8_t n = 0;
+    while (*p == ',' && n < 16)
+    {
+        ++p;
+        while (*p == ' ') ++p;
+        char name[8] = {};
+        uint8_t len = 0;
+        while (*p && *p != ',' && *p != ' ' && *p != '\r' && *p != '\n')
+        {
+            if (len < sizeof(name) - 1)
+            {
+                char c = *p;
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+                name[len++] = c;
+            }
+            ++p;
+        }
+        while (*p == ' ') ++p;
+        bool found = false;
+        for (uint8_t b = 0; b < sizeof(BUTTON_NAMES) / sizeof(BUTTON_NAMES[0]); ++b)
+        {
+            if (strcmp(name, BUTTON_NAMES[b]) == 0)
+            {
+                out.map[n++] = b;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return n > 0;
+}
+
 __in_flash("hidgamepad") int32_t HidGamepad::extract(const uint8_t* data, uint16_t dataLen, uint16_t bitOffset,
                             uint8_t bitSize, bool isSigned, bool& ok)
 {
@@ -351,6 +461,11 @@ __in_flash("hidgamepad") bool HidGamepad::decode(const uint8_t* report, uint16_t
         {
             return false;
         }
+    }
+
+    if (mMapVersion != gRuntimeMapVersion)
+    {
+        applyMaps();
     }
 
     GamepadHost::Controls c = {};

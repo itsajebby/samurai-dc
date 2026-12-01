@@ -58,8 +58,22 @@ void set_keyboard_host(KeyboardHost* host);
 void set_mouse_host(MouseHost* host);
 
 //! Called by the USB drivers when an input device comes or goes
-void usb_input_connected(UsbInputKind kind);
+//! @param[in] type  Short driver name for diagnostics ("X360", "HID", "KBD" ...)
+void usb_input_connected(UsbInputKind kind, uint16_t vid = 0, uint16_t pid = 0, const char* type = "");
 void usb_input_disconnected(UsbInputKind kind);
+
+//! The most recently connected input device, for the diagnostics screen
+struct UsbInputInfo
+{
+    UsbInputKind kind;
+    uint16_t vid;
+    uint16_t pid;
+    const char* type;
+};
+UsbInputInfo usb_last_input_info();
+
+//! Rumble strength for USB pads, 0-100 %
+void usb_set_rumble_scale(uint8_t percent);
 
 //! @returns the kind of the most recently connected input device that is still
 //!          connected, or NONE

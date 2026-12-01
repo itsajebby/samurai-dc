@@ -69,6 +69,22 @@ int main() {
     HidGamepad g3;
     CHECK(!g3.parse(d3, sizeof(d3), 0, 0));
 
+    // 4) Settings-file button map: swap buttons 1 and 2 for g2's VID:PID (1111:2222)
+    HidButtonMap m;
+    CHECK(HidGamepad::parseMap("1111:2222, south ,WEST,east,NORTH", m));
+    CHECK(m.vid == 0x1111 && m.pid == 0x2222);
+    CHECK(!HidGamepad::parseMap("1111:2222,BOGUS", m) );
+    CHECK(!HidGamepad::parseMap("nothex", m));
+    CHECK(HidGamepad::parseMap("1111:2222,SOUTH,WEST,EAST,NORTH", m));
+    HidGamepad::setRuntimeMaps(&m, 1);
+    // Same report as before: HID button 1 held -> now SOUTH instead of WEST
+    uint8_t r2b[] = { 0x01, 0x00, 0x80, 0xFF, 0x0A, 0x16, 0x09, 0x00 };
+    CHECK(g2.decode(r2b, sizeof(r2b), c));
+    CHECK(c.south && !c.west);
+    HidGamepad::setRuntimeMaps(nullptr, 0);
+    CHECK(g2.decode(r2b, sizeof(r2b), c));
+    CHECK(c.west && !c.south);
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

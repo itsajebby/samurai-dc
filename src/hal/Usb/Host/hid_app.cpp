@@ -243,6 +243,11 @@ typedef struct TU_ATTR_PACKED
 // original behaviour.
 static RumbleState usb_rumble;
 
+void usb_set_rumble_scale(uint8_t percent)
+{
+  usb_rumble.setScale(percent);
+}
+
 class RumbleFanout : public VibrationObserver
 {
 public:
@@ -273,11 +278,27 @@ static volatile uint8_t input_count[4] = {};
 static volatile uint32_t input_seq[4] = {};
 static uint32_t input_counter = 0;
 
-void usb_input_connected(UsbInputKind kind)
+static volatile UsbInputInfo last_input_info = {UsbInputKind::NONE, 0, 0, ""};
+
+void usb_input_connected(UsbInputKind kind, uint16_t vid, uint16_t pid, const char* type)
 {
   const uint8_t k = static_cast<uint8_t>(kind);
   input_count[k] = input_count[k] + 1;
   input_seq[k] = ++input_counter;
+  last_input_info.kind = kind;
+  last_input_info.vid = vid;
+  last_input_info.pid = pid;
+  last_input_info.type = type;
+}
+
+UsbInputInfo usb_last_input_info()
+{
+  UsbInputInfo i;
+  i.kind = last_input_info.kind;
+  i.vid = last_input_info.vid;
+  i.pid = last_input_info.pid;
+  i.type = last_input_info.type;
+  return i;
 }
 
 void usb_input_disconnected(UsbInputKind kind)
@@ -421,7 +442,8 @@ __in_flash("usbhost") void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, 
         b.dev_addr = dev_addr;
         b.instance = instance;
         b.kind = (itf_protocol == HID_ITF_PROTOCOL_KEYBOARD) ? UsbInputKind::KEYBOARD : UsbInputKind::MOUSE;
-        usb_input_connected(b.kind);
+        usb_input_connected(b.kind, vid, pid,
+                            b.kind == UsbInputKind::KEYBOARD ? "KBD" : "MOUSE");
         tuh_hid_receive_report(dev_addr, instance);
         break;
       }
@@ -432,7 +454,7 @@ __in_flash("usbhost") void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, 
   // Sony DualShock 4 [CUH-ZCT2x]
   if ( is_sony_ds4(dev_addr) )
   {
-    usb_input_connected(UsbInputKind::GAMEPAD);
+    usb_input_connected(UsbInputKind::GAMEPAD, vid, pid, "DS4");
     ds4_vibration_client.mount(dev_addr, instance);
     // request to receive report
     // tuh_hid_report_received_cb() will be invoked when report is available
@@ -452,7 +474,7 @@ __in_flash("usbhost") void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, 
           g.used = true;
           g.dev_addr = dev_addr;
           g.instance = instance;
-          usb_input_connected(UsbInputKind::GAMEPAD);
+          usb_input_connected(UsbInputKind::GAMEPAD, vid, pid, "HID");
           tuh_hid_receive_report(dev_addr, instance);
         }
         break;

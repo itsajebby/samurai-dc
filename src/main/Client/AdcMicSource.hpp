@@ -44,6 +44,9 @@ public:
     virtual void stop() final;
     virtual uint32_t read(int16_t* out, uint32_t maxSamples, uint8_t gain) final;
 
+    //! Extra gain on top of the console's, in percent (settings file)
+    inline void setExtraGain(uint16_t percent) { mExtraGain = percent; }
+
 private:
     uint32_t writeIndex() const;
 
@@ -52,4 +55,5 @@ private:
     bool mRunning;
     uint32_t mReadIdx;
     int32_t mDc;        //!< DC estimate, 12-bit value << 16
+    volatile uint16_t mExtraGain;
 };

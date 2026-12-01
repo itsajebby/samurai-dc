@@ -36,9 +36,28 @@
 //!   X/Y left stick; right stick Rx/Ry when the pad has them (then Z/Rz are the
 //!   triggers), otherwise Z/Rz. Pads that differ get an entry in the override table in
 //!   HidGamepad.cpp, keyed by USB vendor and product ID.
+//! A button order for one controller, from the settings file
+struct HidButtonMap
+{
+    uint16_t vid;
+    uint16_t pid;
+    uint8_t map[16];    //!< logical button for HID buttons 1-16 (see HidGamepad.cpp)
+};
+
 class HidGamepad
 {
 public:
+    static const uint8_t MAX_RUNTIME_MAPS = 4;
+
+    //! Replaces the button maps loaded from the settings file. Pads already connected pick
+    //! them up on their next report.
+    static void setRuntimeMaps(const HidButtonMap* maps, uint8_t count);
+
+    //! Parses "VVVV:PPPP,b1,b2,..." where each b is WEST, SOUTH, EAST, NORTH, L1, R1, L2,
+    //! R2, MENU, START, L3, R3 or NONE (case-insensitive), for HID buttons 1, 2 ...
+    //! @returns true if the text was valid
+    static bool parseMap(const char* text, HidButtonMap& out);
+
     HidGamepad();
 
     //! @returns true if the descriptor holds a gamepad or joystick with at least one
@@ -78,12 +97,16 @@ private:
     static int32_t extract(const uint8_t* data, uint16_t dataLen, uint16_t bitOffset,
                            uint8_t bitSize, bool isSigned, bool& ok);
     static uint8_t scale(int32_t v, int32_t lmin, int32_t lmax);
+    void applyMaps() const;
 
     Field mFields[MAX_FIELDS];
     uint8_t mNumFields;
     bool mUsesReportIds;
     uint8_t mGamepadReportId;
-    uint8_t mButtonMap[16];     //!< HID button n+1 -> logical button (see .cpp)
+    mutable uint8_t mButtonMap[16];     //!< HID button n+1 -> logical button (see .cpp)
+    mutable uint32_t mMapVersion;       //!< runtime map version mButtonMap was built from
+    uint16_t mVid;
+    uint16_t mPid;
     bool mHasRx;
     bool mHasRy;
     bool mHasZ;

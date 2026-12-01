@@ -31,7 +31,8 @@
 //! Hold the gamepad's menu button (Options on a DualShock 4) for half a second to open
 //! the menu. While it is open the console sees a neutral controller. D-pad left/right
 //! picks a VMU slot, D-pad up/down switches expansion slot 2 between the rumble pack and
-//! the microphone, and releasing the menu button applies the changes.
+//! the microphone, A shows or hides the diagnostics page, and releasing the menu button
+//! applies the changes.
 class SlotMenu : public GamepadHost
 {
 public:
@@ -39,12 +40,14 @@ public:
 
     SlotMenu(GamepadHost& target, VmuStore& store) :
         mTarget(target), mStore(store), mHeld(false), mOpen(false), mHeldSinceUs(0),
-        mPending(1), mPendingMic(false), mLastHat(Hat::NEUTRAL)
+        mPending(1), mPendingMic(false), mLastHat(Hat::NEUTRAL), mDiag(false), mLastSouth(false),
+        mRaw()
     {}
 
     virtual void setControls(const Controls& controls) final
     {
         const uint64_t now = time_us_64();
+        mRaw = controls;
         if (controls.menu)
         {
             if (!mHeld)
@@ -58,6 +61,8 @@ public:
                 mPending = mStore.getStatus().slot;
                 mPendingMic = mStore.micMode();
                 mLastHat = controls.hat;
+                mDiag = false;
+                mLastSouth = controls.south;
             }
         }
         else
@@ -76,7 +81,12 @@ public:
 
         if (mOpen)
         {
-            if (controls.hat != mLastHat)
+            if (controls.south && !mLastSouth)
+            {
+                mDiag = !mDiag;
+            }
+            mLastSouth = controls.south;
+            if (!mDiag && controls.hat != mLastHat)
             {
                 if (controls.hat == Hat::LEFT)
                 {
@@ -90,8 +100,8 @@ public:
                 {
                     mPendingMic = !mPendingMic;
                 }
-                mLastHat = controls.hat;
             }
+            mLastHat = controls.hat;    // tracked on the diagnostics page too
             Controls neutral = {};
             neutral.hat = Hat::NEUTRAL;
             neutral.lx = neutral.ly = neutral.rx = neutral.ry = 128;
@@ -105,6 +115,9 @@ public:
     inline bool isOpen() const { return mOpen; }
     inline uint8_t pendingSlot() const { return mPending; }
     inline bool pendingMic() const { return mPendingMic; }
+    inline bool diagOpen() const { return mOpen && mDiag; }
+    //! Controls as the USB pad reports them (before the menu blanks them)
+    inline Controls rawControls() const { return mRaw; }
 
 private:
     GamepadHost& mTarget;
@@ -115,4 +128,7 @@ private:
     volatile uint8_t mPending;
     volatile bool mPendingMic;
     Hat mLastHat;
+    volatile bool mDiag;
+    bool mLastSouth;
+    Controls mRaw;
 };

@@ -340,7 +340,10 @@ bool xinput_set_config(uint8_t daddr, uint8_t itf_num)
     Pad* p = findPad(daddr);
     if (p && p->itf == itf_num)
     {
-        usb_input_connected(UsbInputKind::GAMEPAD);
+        uint16_t vid = 0, pid = 0;
+        tuh_vid_pid_get(daddr, &vid, &pid);
+        usb_input_connected(UsbInputKind::GAMEPAD, vid, pid,
+                            p->type == PadType::XONE ? "XONE" : "X360");
         armIn(p);
     }
     usbh_driver_set_config_complete(daddr, itf_num);
