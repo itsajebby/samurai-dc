@@ -1,7 +1,8 @@
 // Host-side test for HidGamepad (generic HID gamepad parser). Build and run from the repo root:
 //   mkdir -p /tmp/hidstub && printf "#pragma once\n#define __in_flash(g)\n" > /tmp/hidstub/pico.h
-//   g++ -std=c++17 -Wall -I/tmp/hidstub -Iinc -Isrc/hal/Usb/Host tools/tests/hid_gamepad_test.cpp \
+//   g++ -std=c++17 -Wall -I/tmp/hidstub -Iinc -Isrc/hal/Usb/Host tools/tests/hid_gamepad_test.cpp
 //       src/hal/Usb/Host/HidGamepad.cpp -o /tmp/hid_gamepad_test && /tmp/hid_gamepad_test
+//   (one command; split here for width)
 #include "HidGamepad.hpp"
 #include <cstdio>
 #include <cstring>
