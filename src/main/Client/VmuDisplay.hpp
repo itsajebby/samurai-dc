@@ -38,13 +38,23 @@ public:
     {
         bool open;
         uint8_t slot;   //!< Slot being picked
+        bool mic;       //!< Expansion slot 2: microphone (true) or rumble pack
+        uint32_t freeHeapLowest;    //!< Lowest free heap seen, bytes (diagnostic)
+    };
+
+    struct Mic
+    {
+        bool enabled;   //!< The microphone is in expansion slot 2
+        bool sampling;  //!< The console is recording
+        uint16_t peak;  //!< Recent peak level, 0-32767
     };
 
     virtual ~VmuDisplay() {}
 
     //! Redraws everything
     //! @param[in] frame  The VMU picture: 48 Maple words, 1 bit per pixel, as the console sent it
-    virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu) = 0;
+    virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
+                      const Mic& mic) = 0;
 
     //! Moves pending data to the panel; call often
     virtual void task() = 0;

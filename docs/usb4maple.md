@@ -10,7 +10,7 @@ for USB4MAPLE adapter hardware: an RP2040 with a USB hub, an SSD1309 OLED and a 
 | Maple bus pin 1 / pin 5 | GP14 / GP15 (wired directly, no buffer) |
 | Speaker (passive buzzer) | GP6 |
 | OLED I2C SDA / SCL | GP26 / GP27 (I2C1, address 0x3C) |
-| Reserved: analog mic (3.5 mm TRRS) | GP28 |
+| Analog mic in (3.5 mm TRRS jack via preamp) | GP28 (ADC2) |
 
 ## VMU saves
 
@@ -57,18 +57,56 @@ buttons land in the wrong places gets an entry in the `OVERRIDES` table in
 `src/hal/Usb/Host/HidGamepad.cpp` (vendor ID, product ID, button order). The parser has a
 host-side test: `tools/tests/hid_gamepad_test.cpp`.
 
+## Microphone
+
+The Dreamcast microphone (Seaman, Alien Front Online and others) is emulated in
+controller expansion slot 2, in place of the rumble pack. Switch slot 2 between rumble
+and mic in the menu (D-pad up/down); the choice is saved on the flash drive.
+
+The console starts and stops recording. While it records, the ADC samples GP28 at the
+rate it asks for (11025 or 8000 Hz) and the OLED shows a level bar in the right margin.
+16-bit and u-law modes and the console's gain setting are supported. The protocol follows
+KallistiOS's sip driver and Flycast's microphone emulation; `tools/tests/mic_test.cpp`
+checks the encoding.
+
+### Wiring a 3.5 mm TRRS headset jack (existing adapter)
+
+Headsets use CTIA wiring: tip = left, ring 1 = right, ring 2 = ground, sleeve = mic.
+Only the mic and ground contacts are used.
+
+The simplest preamp is a MAX9814 breakout board (it provides mic bias, gain and automatic
+level control, and its output idles at 1.25 V, inside the ADC's range):
+
+| MAX9814 board | Connect to |
+|---|---|
+| VDD | 3.3 V |
+| GND | GND, and the jack's ring 2 |
+| Mic input (the onboard electret's + pad, with that electret removed) | jack sleeve |
+| OUT | GP28 |
+| GAIN | 3.3 V (40 dB; headset mics are hotter than the onboard capsule) |
+
+For the integrated PCB, the same circuit goes on the board: TRRS jack on the back edge,
+MAX9814 (or an equivalent bias + op-amp stage), output to GP28.
+
 ## Slot menu
 
 Hold the gamepad's menu button (Back/View or Guide on Xbox pads, Options on a DualShock 4,
 select/home on generic pads) for half a second. The OLED
-shows the slot picker and the console sees a neutral controller. D-pad left/right picks
-a slot; releasing the button loads it.
+shows the menu and the console sees a neutral controller.
+
+- D-pad left/right: VMU slot
+- D-pad up/down: expansion slot 2, rumble pack or mic
+- Release the button to apply
+
+`M93` at the right of the menu is a diagnostic: the lowest free RAM seen since power-up,
+in hundreds of bytes (9.3 KB). If it ever gets near `M00`, report it.
 
 ## OLED
 
 - Middle 96x64: the VMU screen at 2x.
-- Left margin: slot number (or `IN` for internal flash), `!` if the drive could not be
-  used, `*` while loading or saving.
+- Left margin: slot number (or `IN` for internal flash), `MC` when slot 2 is the mic,
+  `!` if the drive could not be used, `*` while loading or saving.
+- Right margin: mic level while the console is recording.
 
 ## Build
 

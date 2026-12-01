@@ -131,7 +131,9 @@ VmuStore::VmuStore(uint32_t flashOffset, std::function<void()> formatFn) :
     mDriveMounted(false),
     mFileOpen(false),
     mDriveError(false),
-    mBusy(false)
+    mBusy(false),
+    mMicMode(false),
+    mSettingsDirty(false)
 {
     critical_section_init(&mLock);
 }
@@ -208,6 +210,15 @@ __in_flash("vmustore") void VmuStore::requestSlot(uint8_t slot)
     if (slot >= 1 && slot <= NUM_SLOTS)
     {
         mRequestedSlot = slot;
+    }
+}
+
+__in_flash("vmustore") void VmuStore::setMicMode(bool mic)
+{
+    if (mic != mMicMode)
+    {
+        mMicMode = mic;
+        mSettingsDirty = true;
     }
 }
 
@@ -357,11 +368,16 @@ __in_flash("vmustore") uint8_t VmuStore::loadSlotNumber()
     uint8_t slot = 1;
     if (f_open(&f, SLOT_PATH, FA_READ) == FR_OK)
     {
-        char c = 0;
+        // "<slot><R or M>": VMU slot, then expansion slot 2 (rumble or mic)
+        char c[2] = {0, 0};
         UINT n = 0;
-        if (f_read(&f, &c, 1, &n) == FR_OK && n == 1 && c >= '1' && c < '1' + NUM_SLOTS)
+        if (f_read(&f, c, 2, &n) == FR_OK && n >= 1 && c[0] >= '1' && c[0] < '1' + NUM_SLOTS)
         {
-            slot = c - '0';
+            slot = c[0] - '0';
+        }
+        if (n == 2 && !mSettingsDirty)
+        {
+            mMicMode = (c[1] == 'M');
         }
         f_close(&f);
     }
@@ -373,10 +389,11 @@ __in_flash("vmustore") void VmuStore::saveSlotNumber(uint8_t slot)
     FIL f;
     if (f_open(&f, SLOT_PATH, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
     {
-        char c = '0' + slot;
+        const char c[2] = {static_cast<char>('0' + slot), mMicMode ? 'M' : 'R'};
         UINT n = 0;
-        f_write(&f, &c, 1, &n);
+        f_write(&f, c, 2, &n);
         f_close(&f);
+        mSettingsDirty = false;
     }
 }
 
@@ -484,6 +501,12 @@ __in_flash("vmustore") void VmuStore::process(uint64_t nowUs)
                 mWantAttached = false;
                 mPhase = Phase::DETACHING;
                 mPhaseStartUs = nowUs;
+            }
+            else if (mSettingsDirty && mSource == Source::USB)
+            {
+                mBusy = true;
+                saveSlotNumber(mSlot);
+                mBusy = false;
             }
             else if (anyDirty() && nowUs - mLastWriteUs > SAVE_IDLE_US)
             {

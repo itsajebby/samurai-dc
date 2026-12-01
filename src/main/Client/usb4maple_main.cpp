@@ -33,6 +33,7 @@
 //   CLIENT_MAPLE_DIR_PIN      direction buffer control, -1 when wired directly
 //   CLIENT_BUZZER_PIN         passive buzzer / speaker (GP6)
 //   CLIENT_OLED_I2C_IDX, CLIENT_OLED_SDA_PIN   OLED I2C (I2C1, SDA GP26 / SCL GP27)
+//   CLIENT_MIC_ADC_PIN        analog mic input from the 3.5 mm TRRS jack's preamp (GP28)
 
 #ifndef ENABLE_UNIT_TEST
 
@@ -69,12 +70,27 @@
 #include "VmuStore.hpp"
 #include "SlotMenu.hpp"
 #include "Ssd1309VmuDisplay.hpp"
+#include "AdcMicSource.hpp"
+#include "DreamcastMicrophone.hpp"
 
 #include <memory>
 #include <algorithm>
 #include <string.h>
+#include <unistd.h>
+
+extern "C" char __HeapLimit;
+
+//! Heap never yet claimed: the distance from the heap's high-water mark (the program
+//! break) to the end of RAM. The lowest value seen is the worst-case headroom.
+static uint32_t freeHeap()
+{
+    return static_cast<uint32_t>(&__HeapLimit - static_cast<char*>(sbrk(0)));
+}
 
 static const uint8_t VMU_ADDR = 0x01;
+static const uint8_t SLOT2_ADDR = 0x02;
+// How long an expansion slot stays empty when its device changes, so the console notices
+static const uint64_t SWAP_GAP_US = 1500000;
 
 PassiveBuzzer buzzer(CLIENT_BUZZER_PIN, 2, CPU_FREQ_KHZ * 1000, 1000000.0);
 
@@ -87,6 +103,8 @@ static critical_section_t gVmuFrameLock;
 static client::DreamcastStorage* gStorage = nullptr;
 static std::shared_ptr<VmuStore> gStore;
 static SlotMenu* gMenu = nullptr;
+static client::DreamcastMicrophone* gMic = nullptr;
+static volatile bool gMicAttached = false;
 
 void screenCb(const uint32_t* screen, uint32_t len)
 {
@@ -124,6 +142,8 @@ void core1()
                                      CLIENT_OLED_ROTATE_180);
     uint64_t lastDraw = 0;
     uint32_t lastSig = 0xFFFFFFFF;
+    uint32_t heapLowest = 0xFFFFFFFF;
+    uint64_t lastHeapCheck = 0;
 #endif
 
     while (true)
@@ -134,11 +154,22 @@ void core1()
 
 #if CLIENT_OLED_I2C_IDX >= 0
         const VmuStore::Status st = gStore->getStatus();
-        VmuDisplay::Menu menu = {gMenu->isOpen(), gMenu->pendingSlot()};
+        if (now - lastHeapCheck > 100000)
+        {
+            const uint32_t f = freeHeap();
+            if (f < heapLowest) heapLowest = f;
+            lastHeapCheck = now;
+        }
+        VmuDisplay::Menu menu = {gMenu->isOpen(), gMenu->pendingSlot(), gMenu->pendingMic(),
+                                 heapLowest};
+        VmuDisplay::Mic mic = {gMicAttached, gMicAttached && gMic->isSampling(),
+                               gMicAttached ? gMic->peak() : static_cast<uint16_t>(0)};
         const bool attached = gStore->wantAttached();
         const uint32_t sig = (static_cast<uint32_t>(st.source) << 0) | (st.slot << 4)
                              | (st.busy << 8) | (st.driveError << 9) | (attached << 10)
-                             | (menu.open << 11) | (menu.slot << 12);
+                             | (menu.open << 11) | (menu.slot << 12) | (menu.mic << 16)
+                             | (mic.enabled << 17) | (mic.sampling << 18)
+                             | (static_cast<uint32_t>(mic.peak >> 11) << 19);
         // Redraw on any change, at most 30 times a second
         if ((gVmuFrameNew || sig != lastSig) && now - lastDraw > 33000)
         {
@@ -150,7 +181,7 @@ void core1()
             }
             gVmuFrameNew = false;
             critical_section_exit(&gVmuFrameLock);
-            display.draw(frame, st, menu);
+            display.draw(frame, st, menu, mic);
             lastDraw = now;
             lastSig = sig;
         }
@@ -233,13 +264,55 @@ void core0()
         std::make_shared<client::DreamcastVibration>();
     dreamcastVibration->setObserver(get_usb_vibration_observer());
     rumble->addFunction(dreamcastVibration);
-    mainPeripheral.addSubPeripheral(rumble);
+
+    // Alternative for expansion slot 2 (address 0x02): microphone on the TRRS jack. The
+    // menu switches slot 2 between the rumble pack and the mic.
+    static AdcMicSource micSource(CLIENT_MIC_ADC_PIN);
+    std::shared_ptr<client::DreamcastMicrophone> dreamcastMic =
+        std::make_shared<client::DreamcastMicrophone>(micSource);
+    gMic = dreamcastMic.get();
+    std::shared_ptr<client::DreamcastPeripheral> mic =
+        std::make_shared<client::DreamcastPeripheral>(
+            SLOT2_ADDR,
+            0xFF,
+            0x00,
+            "MicDevice for Dreameye",
+            "Version 1.000",
+            30.0,
+            30.0);
+    mic->addFunction(dreamcastMic);
 
     multicore_launch_core1(core1);
 
     bool vmuAttached = false;
+    bool slot2Attached = false;
+    bool slot2IsMic = false;
+    uint64_t slot2EmptySince = 0;
     while (true)
     {
+        const uint64_t now = time_us_64();
+
+        // Expansion slot 2: rumble pack or mic, as the menu set it
+        const bool wantMic = gStore->micMode();
+        if (slot2Attached && wantMic != slot2IsMic)
+        {
+            mainPeripheral.removeSubPeripheral(SLOT2_ADDR);
+            if (slot2IsMic)
+            {
+                dreamcastMic->reset();  // stops the ADC
+            }
+            slot2Attached = false;
+            gMicAttached = false;
+            slot2EmptySince = now;
+        }
+        else if (!slot2Attached && (slot2EmptySince == 0 || now - slot2EmptySince > SWAP_GAP_US))
+        {
+            mainPeripheral.addSubPeripheral(wantMic ? mic : rumble);
+            slot2Attached = true;
+            slot2IsMic = wantMic;
+            gMicAttached = wantMic;
+        }
+
         // Insert or pull the VMU when VmuStore asks
         const bool want = gStore->wantAttached();
         if (want != vmuAttached)
@@ -256,7 +329,7 @@ void core0()
             gStore->setAttached(vmuAttached);
         }
 
-        mainPeripheral.task(time_us_64());
+        mainPeripheral.task(now);
         led_task(gStore->getLastActivityTime());
     }
 }

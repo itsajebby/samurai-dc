@@ -71,6 +71,7 @@ set_source_files_properties("${USB4MAPLE_FLASHCODE_OBJ}" PROPERTIES EXTERNAL_OBJ
 add_executable(client-usb4maple
   "${CMAKE_CURRENT_SOURCE_DIR}/usb4maple_main.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/VmuStore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/AdcMicSource.cpp"
   "${USB4MAPLE_FLASHCODE_OBJ}"
   "${COMMON_SRC}")
 pico_add_extra_outputs(client-usb4maple)
@@ -82,6 +83,8 @@ target_link_libraries(client-usb4maple
     pico_multicore
     hardware_i2c
     hardware_flash
+    hardware_adc
+    hardware_dma
     hal-MapleBus
     hal-System
     hal-Usb-Host
@@ -94,6 +97,7 @@ target_compile_definitions(client-usb4maple PRIVATE
   CLIENT_BUZZER_PIN=6
   CLIENT_OLED_I2C_IDX=1
   CLIENT_OLED_SDA_PIN=26
+  CLIENT_MIC_ADC_PIN=28
   USB_LED_PIN=-1
   # Core 1 runs USB, FatFs and the display; give it all of scratch X (4 KB)
   PICO_CORE1_STACK_SIZE=0x1000)

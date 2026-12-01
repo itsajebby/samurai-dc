@@ -29,8 +29,9 @@
 //! Sits between the USB gamepad and the emulated Dreamcast controller.
 //!
 //! Hold the gamepad's menu button (Options on a DualShock 4) for half a second to open
-//! the VMU slot menu. While it is open the console sees a neutral controller, D-pad
-//! left/right picks a slot, and releasing the menu button switches to it.
+//! the menu. While it is open the console sees a neutral controller. D-pad left/right
+//! picks a VMU slot, D-pad up/down switches expansion slot 2 between the rumble pack and
+//! the microphone, and releasing the menu button applies the changes.
 class SlotMenu : public GamepadHost
 {
 public:
@@ -38,7 +39,7 @@ public:
 
     SlotMenu(GamepadHost& target, VmuStore& store) :
         mTarget(target), mStore(store), mHeld(false), mOpen(false), mHeldSinceUs(0),
-        mPending(1), mLastHat(Hat::NEUTRAL)
+        mPending(1), mPendingMic(false), mLastHat(Hat::NEUTRAL)
     {}
 
     virtual void setControls(const Controls& controls) final
@@ -55,6 +56,7 @@ public:
             {
                 mOpen = true;
                 mPending = mStore.getStatus().slot;
+                mPendingMic = mStore.micMode();
                 mLastHat = controls.hat;
             }
         }
@@ -67,6 +69,7 @@ public:
                 {
                     mStore.requestSlot(mPending);
                 }
+                mStore.setMicMode(mPendingMic);
             }
             mHeld = false;
         }
@@ -83,6 +86,10 @@ public:
                 {
                     mPending = (mPending < VmuStore::NUM_SLOTS) ? mPending + 1 : 1;
                 }
+                else if (controls.hat == Hat::UP || controls.hat == Hat::DOWN)
+                {
+                    mPendingMic = !mPendingMic;
+                }
                 mLastHat = controls.hat;
             }
             Controls neutral = {};
@@ -97,6 +104,7 @@ public:
 
     inline bool isOpen() const { return mOpen; }
     inline uint8_t pendingSlot() const { return mPending; }
+    inline bool pendingMic() const { return mPendingMic; }
 
 private:
     GamepadHost& mTarget;
@@ -105,5 +113,6 @@ private:
     volatile bool mOpen;
     uint64_t mHeldSinceUs;
     volatile uint8_t mPending;
+    volatile bool mPendingMic;
     Hat mLastHat;
 };

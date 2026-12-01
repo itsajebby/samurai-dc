@@ -34,16 +34,17 @@ public:
     //! @param[in] rotate180  True to undo the console's 180 degree rotation
     Ssd1309VmuDisplay(uint32_t i2cIdx, uint32_t sdaPin, uint8_t addr, bool rotate180);
 
-    virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu) final;
+    virtual void draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
+                      const Mic& mic) final;
     virtual void task() final;
 
 private:
     void drawVmu(const uint32_t* frame);
-    void drawStatus(const VmuStore::Status& status);
+    void drawStatus(const VmuStore::Status& status, const Mic& mic);
     void drawMenu(const VmuStore::Status& status, const Menu& menu);
 
     I2cDriver mI2c;
     Ssd1309 mOled;
     const bool mRotate180;
-    uint8_t mImg[(64 / 8) * 96];
+    uint8_t mPage[96];    //!< one 8-pixel-high band of the 2x VMU picture
 };

@@ -202,7 +202,8 @@ bool DreamcastPeripheral::handlePacket(const MaplePacket& in, MaplePacket& out)
             case COMMAND_BLOCK_READ: // FALL THROUGH
             case COMMAND_BLOCK_WRITE: // FALL THROUGH
             case COMMAND_GET_LAST_ERROR: // FALL THROUGH
-            case COMMAND_SET_CONDITION:
+            case COMMAND_SET_CONDITION: // FALL THROUGH
+            case COMMAND_MIC_CONTROL:
             {
                 const uint32_t& fnCode = in.payload[0];
                 std::map<uint32_t, std::shared_ptr<DreamcastPeripheralFunction>>::iterator iter =

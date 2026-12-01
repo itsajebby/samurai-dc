@@ -29,7 +29,7 @@ Ssd1309VmuDisplay::Ssd1309VmuDisplay(uint32_t i2cIdx, uint32_t sdaPin, uint8_t a
     mI2c(i2cIdx, 400 * 1000, sdaPin),
     mOled(addr),
     mRotate180(rotate180),
-    mImg{}
+    mPage{}
 {
     mI2c.addDevice(&mOled);
 }
@@ -39,7 +39,8 @@ void Ssd1309VmuDisplay::task()
     mI2c.process();
 }
 
-void Ssd1309VmuDisplay::draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu)
+void Ssd1309VmuDisplay::draw(const uint32_t* frame, const VmuStore::Status& status, const Menu& menu,
+                             const Mic& mic)
 {
     mOled.clearScreen();
     if (menu.open)
@@ -49,37 +50,38 @@ void Ssd1309VmuDisplay::draw(const uint32_t* frame, const VmuStore::Status& stat
     else
     {
         drawVmu(frame);
-        drawStatus(status);
+        drawStatus(status, mic);
     }
     mOled.queueScreenWrite();
 }
 
 void Ssd1309VmuDisplay::drawVmu(const uint32_t* frame)
 {
-    // Panel page format: 8 pages of 96 column bytes, bit 0 is the top row of its page
-    memset(mImg, 0, sizeof(mImg));
-    for (uint32_t y = 0; y < VMU_HEIGHT; ++y)
+    // Panel page format: a band of 8 rows is 96 column bytes, bit 0 = top row of the band.
+    // At 2x, each band holds 4 VMU rows; build and send one band at a time.
+    for (uint32_t page = 0; page < 8; ++page)
     {
-        for (uint32_t x = 0; x < VMU_WIDTH; ++x)
+        memset(mPage, 0, sizeof(mPage));
+        for (uint32_t r = 0; r < 4; ++r)
         {
-            if (!pixel(frame, x, y))
+            const uint32_t dy = page * 4 + r;   // VMU row on screen
+            const uint32_t y = mRotate180 ? (VMU_HEIGHT - 1 - dy) : dy;
+            const uint8_t bits = static_cast<uint8_t>(0x3 << (r * 2));
+            for (uint32_t dx = 0; dx < VMU_WIDTH; ++dx)
             {
-                continue;
-            }
-            const uint32_t dx = mRotate180 ? (VMU_WIDTH - 1 - x) : x;
-            const uint32_t dy = mRotate180 ? (VMU_HEIGHT - 1 - y) : y;
-            for (uint32_t sy = 0; sy < 2; ++sy)
-            {
-                const uint32_t row = dy * 2 + sy;
-                mImg[(row / 8) * 96 + dx * 2] |= (1 << (row % 8));
-                mImg[(row / 8) * 96 + dx * 2 + 1] |= (1 << (row % 8));
+                const uint32_t x = mRotate180 ? (VMU_WIDTH - 1 - dx) : dx;
+                if (pixel(frame, x, y))
+                {
+                    mPage[dx * 2] |= bits;
+                    mPage[dx * 2 + 1] |= bits;
+                }
             }
         }
+        mOled.setScreenData(16, page * 8, mPage, 96, 8, Ssd1309::DataFormat::EIGHT_BIT_ROWS);
     }
-    mOled.setScreenData(16, 0, mImg, 96, 64, Ssd1309::DataFormat::EIGHT_BIT_ROWS);
 }
 
-void Ssd1309VmuDisplay::drawStatus(const VmuStore::Status& status)
+void Ssd1309VmuDisplay::drawStatus(const VmuStore::Status& status, const Mic& mic)
 {
     // Left margin is 16 pixels: slot number (or "IN" for internal flash) on top,
     // "*" while loading or saving, "!" if the drive could not be used
@@ -100,21 +102,33 @@ void Ssd1309VmuDisplay::drawStatus(const VmuStore::Status& status)
     {
         mOled.setScreenText(5, 54, 1, "*");
     }
+    if (mic.enabled)
+    {
+        mOled.setScreenText(2, 24, 1, "MC");
+    }
+    // Right margin: mic level bar while the console is recording
+    if (mic.sampling)
+    {
+        uint32_t h = (static_cast<uint32_t>(mic.peak) * 64) / 32768;
+        if (h == 0) h = 1;
+        mOled.clearScreenData(118, 64 - h, 6, h, false);
+    }
 }
 
 void Ssd1309VmuDisplay::drawMenu(const VmuStore::Status& status, const Menu& menu)
 {
-    mOled.setScreenText(40, 2, 1, "VMU SLOT");
+    mOled.setScreenText(status.source == VmuStore::Source::USB ? 40 : 25, 1, 1,
+                        status.source == VmuStore::Source::USB ? "VMU SLOT" : "VMU SLOT NO DRIVE");
     char s[2] = {static_cast<char>('0' + menu.slot), 0};
-    mOled.setScreenText(54, 18, 4, s);
-    mOled.setScreenText(20, 25, 3, "<");
-    mOled.setScreenText(93, 25, 3, ">");
-    if (status.source == VmuStore::Source::USB)
-    {
-        mOled.setScreenText(19, 55, 1, "RELEASE TO LOAD");
-    }
-    else
-    {
-        mOled.setScreenText(40, 55, 1, "NO DRIVE");
-    }
+    mOled.setScreenText(57, 13, 3, s);
+    mOled.setScreenText(30, 16, 2, "<");
+    mOled.setScreenText(88, 16, 2, ">");
+    mOled.setScreenText(19, 42, 1, menu.mic ? "SLOT 2: MIC   " : "SLOT 2: RUMBLE");
+    mOled.setScreenText(19, 54, 1, "RELEASE TO APPLY");
+    // Diagnostic: lowest free heap seen, in 100-byte units ("M93" = 9.3 KB)
+    uint32_t k = menu.freeHeapLowest / 100;
+    if (k > 999) k = 999;
+    char m[5] = {'M', static_cast<char>('0' + (k / 100) % 10), static_cast<char>('0' + (k / 10) % 10),
+                 static_cast<char>('0' + k % 10), 0};
+    mOled.setScreenText(104, 28, 1, m);
 }

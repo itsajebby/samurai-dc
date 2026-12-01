@@ -83,6 +83,11 @@ public:
     //! @returns the current status, for the display
     Status getStatus();
 
+    //! Expansion slot 2 holds the microphone (true) or the rumble pack (false). Saved on the
+    //! drive with the slot number.
+    inline bool micMode() const { return mMicMode; }
+    void setMicMode(bool mic);
+
     //! @returns true when core 0 should have the VMU attached to the console
     inline bool wantAttached() const { return mWantAttached; }
 
@@ -127,4 +132,6 @@ private:
     bool mFileOpen;
     bool mDriveError;
     volatile bool mBusy;
+    volatile bool mMicMode;
+    volatile bool mSettingsDirty;
 };
